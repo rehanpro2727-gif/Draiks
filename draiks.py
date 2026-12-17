@@ -120,7 +120,9 @@ class Speaker:
                 return
             tmp = out.with_suffix(".tmp.mp3")
             communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch, rate=self.rate_percent)
-            asyncio.run(communicate.save(str(tmp)))
+            async def _save():
+                await asyncio.wait_for(communicate.save(str(tmp)), timeout=5)
+            asyncio.run(_save())
             tmp.replace(out)
 
     def prewarm(self, phrases):
