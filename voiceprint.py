@@ -88,7 +88,7 @@ def embedding(audio: np.ndarray, sr: int = SR) -> np.ndarray:
         2.0 * dct(mel_mean, 13)[1:],          # timbre shape
         1.0 * dct(mel_std, 9)[1:],            # spectral variability shape
         0.5 * delta.std(axis=0),              # dynamics
-        3.0 * (pitch - np.array([np.log(140.0), 0.2])),  # pitch, centred
+        1.2 * (pitch - np.array([np.log(140.0), 0.2])),  # pitch, centred (low weight: unstable on short commands)
     ])
     norm = np.linalg.norm(feat)
     return (feat / norm) if norm > 0 else feat

@@ -221,8 +221,14 @@ def load_voiceprint():
 def verify(audio, store):
     if not store:
         return False, 0.0
-    score = vp.cosine(vp.embedding(audio), np.array(store["embedding"]))
-    return score >= store.get("threshold", 0.78), score
+    emb = vp.embedding(audio)
+    score = vp.cosine(emb, np.array(store["embedding"]))
+    individuals = store.get("embeddings") or []
+    if individuals:
+        sims = sorted((vp.cosine(emb, np.array(e)) for e in individuals), reverse=True)
+        top3 = float(np.mean(sims[:3]))
+        score = max(score, top3)
+    return score >= store.get("threshold", 0.55), score
 
 
 # ---------------- Command execution ----------------
@@ -408,8 +414,8 @@ def enroll(auto=False):
     mean_emb = np.mean(embeddings, axis=0)
     mean_emb = mean_emb / np.linalg.norm(mean_emb)
     sims = [vp.cosine(e, mean_emb) for e in embeddings]
-    threshold = float(min(0.88, max(0.70, min(sims) - 0.08)))
-    store = {"embedding": mean_emb.tolist(), "threshold": threshold,
+    threshold = 0.55  # calibrated for short commands; top-3 matching in verify()
+    store = {"embedding": mean_emb.tolist(), "embeddings": [e.tolist() for e in embeddings], "threshold": threshold,
              "created": datetime.datetime.now().isoformat(),
              "sentences": ENROLL_SENTENCES, "self_similarities": sims}
     (DATA / "voiceprint.json").write_text(json.dumps(store, indent=2), encoding="utf-8")
