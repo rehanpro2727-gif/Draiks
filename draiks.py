@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Draiks — Mohammed's always-on, only-his-voice PC assistant (v1).
+
+Pipeline (all local): mic -> energy VAD -> faster-whisper (tiny.en, CPU)
+-> wake-name check ("Draiks", fuzzy) -> speaker verification vs enrolled
+voiceprint -> command execution -> spoken reply (Windows SAPI via pyttsx3).
+
+Security posture: before enrollment, or if the voice doesn't match
+Mohammed's voiceprint, NO command ever executes. Non-wake speech is
+discarded without logging its transcript.
+"""
+import argparse
+import ctypes
+import datetime
+import json
+import logging
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+
+BASE = Path(os.environ.get("DRAIKS_HOME", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Draiks"))
+DATA = BASE / "data"
+LOGS = BASE / "logs"
+MODELS = BASE / "models"
+SR = 16000
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from commands import extract_command, parse_command  # noqa: E402
+import voiceprint as vp  # noqa: E402
+
+ENROLL_SENTENCES = [
+    "Draiks, open Spotify and play something good.",
+    "Draiks, what is the time right now?",
+    "Draiks, open Brave for me please.",
+    "Hey Draiks, turn the volume up a little.",
+    "Draiks, open VS Code, I need to code.",
+    "Draiks, close Spotify, that is enough music.",
+    "Draiks, open Arthur chat for me.",
+    "Draiks, remind me about my exam tomorrow morning.",
+    "Draiks, stop listening for a while.",
+    "Draiks, you only listen to my voice, nobody else.",
+]
+
+DEFAULT_CONFIG = {
+    "wake_name": "Draiks",
+    "whisper_model": "tiny.en",
+    "verify_threshold": 0.78,
+    "tts_rate": 178,
+    "mic_device": None,
+}
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    p = BASE / "config.json"
+    if p.exists():
+        try:
+            cfg.update(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return cfg
+
+
+def setup_logging():
+    LOGS.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[logging.FileHandler(LOGS / "draiks.log", encoding="utf-8"),
+                  logging.StreamHandler(sys.stdout)],
+    )
+    return logging.getLogger("draiks")
+
+
+log = setup_logging()
+
+
+# ---------------- TTS ----------------
+class Speaker:
+    def __init__(self, rate=178):
+        self.rate = rate
+        self.lock = threading.Lock()
+
+    def say(self, text):
+        def _speak():
+            with self.lock:
+                try:
+                    import pyttsx3
+                    engine = pyttsx3.init()
+                    engine.setProperty("rate", self.rate)
+                    engine.say(text)
+                    engine.runAndWait()
+                    engine.stop()
+                except Exception as e:  # never crash the listener for TTS
+                    log.warning("TTS failed: %s", e)
+        threading.Thread(target=_speak, daemon=True).start()
+        log.info("SAY: %s", text)
+
+
+# ---------------- Audio capture + VAD ----------------
+class Listener:
+    """Continuous mic capture; yields utterances (float32 np arrays) via energy VAD."""
+
+    def __init__(self, device=None):
+        import sounddevice as sd
+        self.sd = sd
+        self.device = device
+        self.q = queue.Queue()
+        self.noise_floor = 0.004
+
+    def _callback(self, indata, frames, time_info, status):
+        self.q.put(indata[:, 0].copy())
+
+    def utterances(self, timeout=None):
+        """Generator of utterance arrays. timeout: stop after N seconds total."""
+        block = int(SR * 0.03)  # 30 ms
+        stream = self.sd.InputStream(samplerate=SR, channels=1, dtype="float32",
+                                     blocksize=block, device=self.device,
+                                     callback=self._callback)
+        pre_roll, current = [], []
+        speaking, silence = False, 0.0
+        started = time.time()
+        with stream:
+            while True:
+                if timeout and time.time() - started > timeout:
+                    return
+                try:
+                    chunk = self.q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                rms = float(np.sqrt(np.mean(chunk ** 2)) + 1e-9)
+                if not speaking:
+                    self.noise_floor = 0.95 * self.noise_floor + 0.05 * rms
+                    pre_roll.append(chunk)
+                    pre_roll = pre_roll[-10:]  # 300 ms
+                    if rms > max(0.012, self.noise_floor * 3.5):
+                        speaking, silence = True, 0.0
+                        current = list(pre_roll)
+                else:
+                    current.append(chunk)
+                    if rms < max(0.008, self.noise_floor * 2.0):
+                        silence += 0.03
+                    else:
+                        silence = 0.0
+                    dur = len(current) * 0.03
+                    if silence >= 0.9 or dur >= 12:
+                        audio = np.concatenate(current)
+                        speaking, current = False, []
+                        if dur >= 0.45:
+                            yield audio
+
+
+# ---------------- STT ----------------
+class Transcriber:
+    def __init__(self, model_name="tiny.en"):
+        from faster_whisper import WhisperModel
+        MODELS.mkdir(parents=True, exist_ok=True)
+        try:  # prefer fully-offline load from local cache
+            self.model = WhisperModel(model_name, device="cpu", compute_type="int8",
+                                      download_root=str(MODELS), local_files_only=True)
+        except Exception:
+            self.model = WhisperModel(model_name, device="cpu", compute_type="int8",
+                                      download_root=str(MODELS))
+        log.info("Whisper model loaded: %s", model_name)
+
+    def transcribe(self, audio) -> str:
+        segments, _ = self.model.transcribe(
+            audio, language="en", beam_size=1, vad_filter=False,
+            initial_prompt="Draiks, open Spotify, open Brave, volume up, what is the time.")
+        return " ".join(s.text for s in segments).strip()
+
+
+# ---------------- Voiceprint store ----------------
+def load_voiceprint():
+    p = DATA / "voiceprint.json"
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def verify(audio, store):
+    if not store:
+        return False, 0.0
+    score = vp.cosine(vp.embedding(audio), np.array(store["embedding"]))
+    return score >= store.get("threshold", 0.78), score
+
+
+# ---------------- Command execution ----------------
+def _launch(path, args=None):
+    subprocess.Popen([str(path)] + (args or []),
+                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+
+def _close_process(name):
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    f"Get-Process {name} -ErrorAction SilentlyContinue | "
+                    f"ForEach-Object {{ $_.CloseMainWindow() | Out-Null }}"],
+                   capture_output=True, timeout=15)
+
+
+def _volume_key(vk):
+    ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+    ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+
+
+APPS = {
+    "spotify": (Path(os.environ.get("APPDATA", "")) / "Spotify" / "Spotify.exe", []),
+    "brave": (Path(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"), []),
+    "vscode": (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code" / "Code.exe", []),
+    "arthur": (Path(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+               ["--app=https://muse.ai"]),
+}
+APP_SPOKEN = {"spotify": "Spotify", "brave": "Brave", "vscode": "VS Code", "arthur": "Arthur chat"}
+APP_PROC = {"spotify": "Spotify", "brave": "brave", "vscode": "Code"}
+
+
+class Draiks:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.speaker = Speaker(cfg.get("tts_rate", 178))
+        self.listener = Listener(cfg.get("mic_device"))
+        self.stt = Transcriber(cfg.get("whisper_model", "tiny.en"))
+        self.store = load_voiceprint()
+        self.paused = False
+        self.last_pending_notice = 0
+
+    def execute(self, action: dict, raw_text: str):
+        kind = action["action"]
+        if kind == "open_app":
+            app = action["app"]
+            path, args = APPS[app]
+            if Path(path).exists():
+                _launch(path, args)
+                self.speaker.say(f"Opening {APP_SPOKEN[app]}, bro.")
+            else:
+                self.speaker.say(f"I could not find {APP_SPOKEN[app]} installed.")
+        elif kind == "close_app":
+            app = action["app"]
+            if app in APP_PROC:
+                _close_process(APP_PROC[app])
+                self.speaker.say(f"Closing {APP_SPOKEN[app]}.")
+            else:
+                self.speaker.say("I will leave Arthur chat open, bro.")
+        elif kind == "volume":
+            vk = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}[action["value"]]
+            for _ in range(4 if action["value"] != "mute" else 1):
+                _volume_key(vk)
+            self.speaker.say("Volume " + action["value"] + ".")
+        elif kind == "time":
+            self.speaker.say("It is " + datetime.datetime.now().strftime("%I:%M %p") + ".")
+        elif kind == "date":
+            self.speaker.say("Today is " + datetime.datetime.now().strftime("%A, %B %d") + ".")
+        elif kind == "pause":
+            self.paused = True
+            self.speaker.say("Pausing. Say Draiks, resume, when you need me.")
+        elif kind == "resume":
+            self.paused = False
+            self.speaker.say("I am listening, bro.")
+        elif kind == "greet":
+            self.speaker.say("Yo bro, Draiks here. What do you need?")
+        elif kind == "identity":
+            self.speaker.say("I am Draiks, your voice assistant. Only your voice runs me.")
+        elif kind in ("lock", "sleep_pc"):
+            self.speaker.say("Say Draiks, yes, to confirm, or ignore me to cancel.")
+            self.pending_confirm = kind
+        elif kind == "handoff":
+            DATA.mkdir(parents=True, exist_ok=True)
+            with open(DATA / "requests_for_arthur.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"at": datetime.datetime.now().isoformat(),
+                                    "request": raw_text}) + "\n")
+            self.speaker.say("Logged that for Arthur, bro. He will pick it up.")
+        log.info("Executed: %s", action)
+
+    pending_confirm = None
+
+    def handle_utterance(self, audio) -> bool:
+        """Returns True if a follow-up command utterance should be captured."""
+        text = self.stt.transcribe(audio)
+        cmd = extract_command(text)
+        if cmd is None:
+            log.debug("Ignored non-wake utterance (%d chars)", len(text))
+            return False
+        ok, score = verify(audio, self.store)
+        if not self.store:
+            log.info("Wake heard but ENROLLMENT PENDING; no command executed. Heard: %r", text)
+            if time.time() - self.last_pending_notice > 600:
+                self.last_pending_notice = time.time()
+                self.speaker.say("Draiks here. Enrollment is pending, so I cannot run commands yet.")
+            return False
+        if not ok:
+            log.info("Wake heard, voice REJECTED (score %.3f < %.3f); ignored.", score,
+                     self.store.get("threshold", 0.78))
+            return False
+        log.info("Wake + voice verified (score %.3f). Heard: %r", score, text)
+        if self.pending_confirm:
+            if "yes" in cmd or "confirm" in cmd:
+                kind, self.pending_confirm = self.pending_confirm, None
+                if kind == "lock":
+                    self.speaker.say("Locking the PC, bro.")
+                    ctypes.windll.user32.LockWorkStation()
+                else:
+                    self.speaker.say("Sleeping the PC, bro.")
+                    subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+                return False
+            self.pending_confirm = None
+        if self.paused and parse_command(cmd)["action"] != "resume":
+            log.info("Paused; ignoring command.")
+            return False
+        if cmd == "":
+            self.speaker.say("Yes bro?")
+            return True  # capture next utterance as the command
+        self.execute(parse_command(cmd), cmd)
+        return False
+
+    def run(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / "draiks.pid").write_text(str(os.getpid()))
+        mode = "ENROLLED" if self.store else "ENROLLMENT PENDING (commands disabled)"
+        log.info("Draiks started. Mode: %s. Wake name: Draiks.", mode)
+        follow_up_until = 0
+        for audio in self.listener.utterances():
+            try:
+                if time.time() < follow_up_until:
+                    # command-only follow-up after bare "Draiks": still verify voice
+                    ok, score = verify(audio, self.store)
+                    text = self.stt.transcribe(audio)
+                    if self.store and ok and extract_command(text) is None:
+                        log.info("Follow-up command (score %.3f): %r", score, text)
+                        self.execute(parse_command(text), text)
+                        follow_up_until = 0
+                        continue
+                if self.handle_utterance(audio):
+                    follow_up_until = time.time() + 8
+            except Exception:
+                log.exception("Error handling utterance; continuing to listen.")
+
+
+# ---------------- Enrollment ----------------
+def save_wav(path, audio):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+
+
+def enroll(auto=False):
+    cfg = load_config()
+    speaker = Speaker(cfg.get("tts_rate", 178))
+    listener = Listener(cfg.get("mic_device"))
+    out_dir = DATA / "enrollment"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print("=== Draiks voice enrollment for Mohammed ===")
+    print("Read each sentence out loud, clearly, at your normal distance from the mic.\n")
+    embeddings = []
+    gen = listener.utterances()
+    for i, sentence in enumerate(ENROLL_SENTENCES, 1):
+        print(f"[{i}/{len(ENROLL_SENTENCES)}] Say: \"{sentence}\"")
+        if auto:
+            speaker.say(f"Sentence {i}.")
+            time.sleep(1.2)
+        else:
+            input("Press Enter, then speak... ")
+        audio = next(gen)
+        save_wav(out_dir / f"enroll_{i:02d}.wav", audio)
+        embeddings.append(vp.embedding(audio))
+        print(f"  captured {len(audio)/SR:.1f}s")
+    mean_emb = np.mean(embeddings, axis=0)
+    mean_emb = mean_emb / np.linalg.norm(mean_emb)
+    sims = [vp.cosine(e, mean_emb) for e in embeddings]
+    threshold = float(min(0.88, max(0.70, min(sims) - 0.08)))
+    store = {"embedding": mean_emb.tolist(), "threshold": threshold,
+             "created": datetime.datetime.now().isoformat(),
+             "sentences": ENROLL_SENTENCES, "self_similarities": sims}
+    (DATA / "voiceprint.json").write_text(json.dumps(store, indent=2), encoding="utf-8")
+    print(f"\nVoiceprint saved. Self-similarity min {min(sims):.3f} mean {np.mean(sims):.3f}")
+    print(f"Verification threshold set to {threshold:.3f}")
+    speaker.say("Enrollment complete, bro. Draiks now listens only to you.")
+    time.sleep(3)
+
+
+# ---------------- Self-test ----------------
+def self_test(full=False):
+    print("== Draiks self-test ==")
+    cases = [
+        ("Draiks open Spotify", "open_app"), ("drakes close spotify", "close_app"),
+        ("Draiks volume up", "volume"), ("Draiks what is the time", "time"),
+        ("Draiks open vs code", "open_app"), ("Draiks open Arthur", "open_app"),
+        ("Draiks stop listening", "pause"), ("Draiks resume", "resume"),
+        ("Draiks lock the pc", "lock"), ("Draiks write my essay", "handoff"),
+    ]
+    for text, expected in cases:
+        cmd = extract_command(text)
+        got = parse_command(cmd)["action"] if cmd is not None else None
+        status = "OK " if got == expected else "FAIL"
+        print(f"{status} {text!r} -> {got} (expected {expected})")
+    print("Non-wake ignored:", extract_command("open spotify please") is None)
+    # synthetic embedding sanity: same harmonic stack vs different
+    t = np.arange(SR * 2) / SR
+    a = (0.5 * np.sin(2 * np.pi * 120 * t) + 0.3 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    b = (0.5 * np.sin(2 * np.pi * 120 * t) + 0.3 * np.sin(2 * np.pi * 360 * t)).astype(np.float32)
+    print(f"Embedding same-signal cosine: {vp.cosine(vp.embedding(a), vp.embedding(a)):.3f}")
+    print(f"Embedding diff-signal cosine: {vp.cosine(vp.embedding(a), vp.embedding(b)):.3f}")
+    import sounddevice as sd
+    print("Default input device:", sd.query_devices(kind="input")["name"])
+    store = load_voiceprint()
+    print("Voiceprint enrolled:", bool(store))
+    if full:
+        cfg = load_config()
+        stt = Transcriber(cfg.get("whisper_model", "tiny.en"))
+        # synthetic speech via SAPI -> wav -> whisper
+        wav_path = DATA / "selftest_tts.wav"
+        DATA.mkdir(parents=True, exist_ok=True)
+        import pyttsx3
+        engine = pyttsx3.init()
+        engine.save_to_file("Draiks open Spotify", str(wav_path))
+        engine.runAndWait()
+        with wave.open(str(wav_path)) as w:
+            frames = w.readframes(w.getnframes())
+            rate, ch = w.getframerate(), w.getnchannels()
+        audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+        if ch > 1:
+            audio = audio.reshape(-1, ch).mean(axis=1)
+        if rate != SR:
+            idx = np.linspace(0, len(audio) - 1, int(len(audio) * SR / rate))
+            audio = np.interp(idx, np.arange(len(audio)), audio).astype(np.float32)
+        text = stt.transcribe(audio)
+        print(f"Synthetic TTS->STT heard: {text!r}")
+        print("Wake+command parsed:", extract_command(text))
+    print("== self-test done ==")
+
+
+def mic_level(seconds=3):
+    import sounddevice as sd
+    print(f"Recording level for {seconds}s (not saved)...")
+    rec = sd.rec(int(seconds * SR), samplerate=SR, channels=1, dtype="float32")
+    sd.wait()
+    rms = float(np.sqrt(np.mean(rec ** 2)))
+    print(f"RMS level: {rms:.4f}  peak: {float(np.max(np.abs(rec))):.4f}")
+
+
+def single_instance_or_exit():
+    if os.name == "nt":
+        mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\DraiksVoiceAssistant")
+        if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            log.info("Another Draiks instance is already running; exiting.")
+            sys.exit(0)
+        return mutex
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Draiks voice assistant")
+    ap.add_argument("--enroll", action="store_true", help="run voice enrollment")
+    ap.add_argument("--enroll-auto", action="store_true", help="enrollment with spoken prompts, no Enter presses")
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--self-test-full", action="store_true", help="self-test incl. whisper on synthetic speech")
+    ap.add_argument("--mic-level", action="store_true")
+    ap.add_argument("--list-mics", action="store_true")
+    args = ap.parse_args()
+    if args.list_mics:
+        import sounddevice as sd
+        print(sd.query_devices())
+    elif args.mic_level:
+        mic_level()
+    elif args.self_test or args.self_test_full:
+        self_test(full=args.self_test_full)
+    elif args.enroll or args.enroll_auto:
+        enroll(auto=args.enroll_auto)
+    else:
+        _mutex = single_instance_or_exit()
+        Draiks(load_config()).run()
+
+
+if __name__ == "__main__":
+    main()

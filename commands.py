@@ -1,0 +1,86 @@
+"""Wake-name detection + command parsing for Draiks. Pure functions, unit-testable."""
+import difflib
+import re
+
+WAKE_VARIANTS = {
+    "draiks", "draik", "drakes", "drake", "drex", "drax", "drayks",
+    "drikes", "dranks", "breaks", "draggs", "drak",
+}
+
+APP_ALIASES = {
+    "spotify": "spotify",
+    "brave": "brave",
+    "browser": "brave",
+    "vs code": "vscode",
+    "vscode": "vscode",
+    "visual studio code": "vscode",
+    "code": "vscode",
+    "arthur": "arthur",
+    "chat": "arthur",
+}
+
+
+def normalise(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _is_wake_token(tok: str) -> bool:
+    if tok in WAKE_VARIANTS:
+        return True
+    return difflib.SequenceMatcher(None, tok, "draiks").ratio() >= 0.72
+
+
+def extract_command(text: str):
+    """Return command text after the wake name, '' if wake only, None if no wake."""
+    toks = normalise(text).split()
+    for i, tok in enumerate(toks[:4]):  # wake name must be near the start
+        if _is_wake_token(tok):
+            return " ".join(toks[i + 1:])
+    return None
+
+
+def parse_command(cmd: str) -> dict:
+    """Map a command string to an action dict. Unknown -> {'action': 'handoff'}."""
+    c = normalise(cmd)
+    if not c:
+        return {"action": "none"}
+    if re.search(r"\b(stop listening|pause|go to sleep|standby|be quiet)\b", c):
+        return {"action": "pause"}
+    if re.search(r"\b(resume|start listening|wake up|listen again)\b", c):
+        return {"action": "resume"}
+    if re.search(r"\b(lock)\b.*\b(pc|computer|screen|windows)?\b", c) and "lock" in c:
+        return {"action": "lock", "confirm": True}
+    if re.search(r"\b(sleep|hibernate)\b.*\b(pc|computer)?\b", c) and "sleep" in c:
+        return {"action": "sleep_pc", "confirm": True}
+    if "volume" in c or "sound" in c or "mute" in c:
+        if "mute" in c or "unmute" in c:
+            return {"action": "volume", "value": "mute"}
+        if re.search(r"\b(up|increase|louder|raise|higher)\b", c):
+            return {"action": "volume", "value": "up"}
+        if re.search(r"\b(down|decrease|lower|quieter|reduce)\b", c):
+            return {"action": "volume", "value": "down"}
+    if re.search(r"\bwhat.*\btime\b|\btime\b.*\bnow\b|^time$", c):
+        return {"action": "time"}
+    if re.search(r"\bwhat.*\b(date|day)\b|\btoday'?s date\b", c):
+        return {"action": "date"}
+    m = re.search(r"\b(open|launch|start|play)\b\s+(.+)", c)
+    if m:
+        target = m.group(2).strip()
+        for alias, app in APP_ALIASES.items():
+            if alias in target:
+                return {"action": "open_app", "app": app}
+        return {"action": "handoff", "text": c}
+    m = re.search(r"\b(close|quit|exit|kill)\b\s+(.+)", c)
+    if m:
+        target = m.group(2).strip()
+        for alias, app in APP_ALIASES.items():
+            if alias in target:
+                return {"action": "close_app", "app": app}
+        return {"action": "handoff", "text": c}
+    if re.search(r"\b(hello|hi|hey)\b", c):
+        return {"action": "greet"}
+    if re.search(r"\b(who are you|your name)\b", c):
+        return {"action": "identity"}
+    return {"action": "handoff", "text": c}
