@@ -51,8 +51,12 @@ ENROLL_SENTENCES = [
 
 DEFAULT_CONFIG = {
     "wake_name": "Draiks",
-    "whisper_model": "base.en",
-    "verify_threshold": 0.78,
+    "whisper_model": "small.en",
+    "verify_threshold": 0.55,
+    "whisper_beam_size": 5,
+    "whisper_cpu_threads": 10,
+    "wake_window_chat_voice_floor": 0.42,
+    "wake_window_command_voice_floor": 0.32,
     "tts_rate": 178,
     "tts_voice": "en-US-ChristopherNeural",
     "tts_pitch": "-10Hz",
@@ -311,7 +315,7 @@ class Listener:
                                      blocksize=block, device=self.device,
                                      callback=self._callback)
         pre_roll, current = [], []
-        speaking, silence = False, 0.0
+        speaking, silence, voiced = False, 0.0, 0.0
         started = time.time()
         with stream:
             while True:
@@ -325,9 +329,9 @@ class Listener:
                 if not speaking:
                     self.noise_floor = 0.95 * self.noise_floor + 0.05 * rms
                     pre_roll.append(chunk)
-                    pre_roll = pre_roll[-10:]  # 300 ms
+                    pre_roll = pre_roll[-15:]  # 450 ms pre-roll
                     if rms > max(0.012, self.noise_floor * 3.5):
-                        speaking, silence = True, 0.0
+                        speaking, silence, voiced = True, 0.0, 0.03
                         current = list(pre_roll)
                 else:
                     current.append(chunk)
@@ -335,33 +339,127 @@ class Listener:
                         silence += 0.03
                     else:
                         silence = 0.0
+                        voiced += 0.03
                     dur = len(current) * 0.03
-                    if silence >= 0.45 or dur >= 12:
+                    if silence >= 0.65 or dur >= 12:
                         audio = np.concatenate(current)
                         speaking, current = False, []
-                        if dur >= 0.45:
+                        if dur >= 0.5 and voiced >= 0.24:
                             yield audio
 
 
 # ---------------- STT ----------------
+def preprocess_audio(audio):
+    """Front-end for STT: DC removal, 70Hz high-pass, soft noise gate,
+    RMS normalisation. Voiceprint verification still uses raw audio."""
+    x = np.asarray(audio, dtype=np.float32).copy()
+    if len(x) == 0:
+        return x
+    x -= float(np.mean(x))
+    alpha = 0.972
+    y = np.empty_like(x)
+    prev_x, prev_y = 0.0, 0.0
+    for i in range(len(x)):
+        prev_y = alpha * (prev_y + x[i] - prev_x)
+        prev_x = x[i]
+        y[i] = prev_y
+    x = y
+    frame = 480
+    n = (len(x) // frame) * frame
+    if n:
+        frames = x[:n].reshape(-1, frame)
+        frms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-12)
+        thresh = max(0.004, float(np.max(frms)) * 0.08)
+        gain = np.clip(frms / thresh, 0.15, 1.0)
+        x[:n] = (frames * gain[:, None]).reshape(-1)
+    rms = float(np.sqrt(np.mean(x ** 2)) + 1e-9)
+    if rms > 1e-4:
+        x *= min(8.0, 0.12 / rms)
+    peak = float(np.max(np.abs(x)) + 1e-9)
+    if peak > 0.95:
+        x *= 0.95 / peak
+    return x.astype(np.float32)
+
+
+INITIAL_PROMPT = (
+    "Draiks, Rehan, Mohammed, Rithu, Rithuu, Tharsith, Gay, Arthur, bro, partner, reckon, "
+    "say less, refine his ears, hearing upgrade, he cannot listen, mumbling, jumbling, "
+    "open Spotify, play something good, close Spotify, open ChatGPT, open Claude, "
+    "open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, "
+    "open Brave, open VS Code, message Rithu on WhatsApp saying, message Tharsith on WhatsApp saying, "
+    "message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, "
+    "access for sure, delete for sure, time to smash buddy, volume up, volume down, "
+    "what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, "
+    "opamp, flip-flop, thyristor, transformer, induction motor, alternator, LVDT, EMF, "
+    "study, revision, timetable, wake me up, remind me, search Google for, "
+    "do not send to Arthur, refine Draiks, train Draiks, backtick, are you online, "
+    "are you offline, offline mode, online mode, thank you, good night."
+)
+
+
 class Transcriber:
-    def __init__(self, model_name="base.en"):
+    def __init__(self, model_name="small.en", beam_size=5, cpu_threads=10):
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
-        try:  # prefer fully-offline load from local cache
-            self.model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=8,
-                                      download_root=str(MODELS), local_files_only=True)
-        except Exception:
-            self.model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=8,
-                                      download_root=str(MODELS))
-        log.info("Whisper model loaded: %s", model_name)
+        self.beam_size = beam_size
+        self.model_name = model_name
+        # Prefer a complete local small.en whenever it exists, even if
+        # config still says base.en (download may finish later).
+        candidates = [model_name] + [m for m in ("base.en", "tiny.en") if m != model_name]
+        if (MODELS / "small.en-local" / "model.bin").exists() and \
+                (MODELS / "small.en-local" / "model.bin").stat().st_size == 276_365_312:
+            candidates = ["small.en"] + [m for m in candidates if m != "small.en"]
+        last_exc = None
+        for name in candidates:
+            local_dir = MODELS / (name + "-local")
+            if (local_dir / "model.bin").exists() and (local_dir / "model.bin").stat().st_size == 276_365_312:
+                try:
+                    self.model = WhisperModel(str(local_dir), device="cpu", compute_type="int8",
+                                              cpu_threads=cpu_threads)
+                    self.model_name = name
+                    break
+                except Exception as e:
+                    log.warning("Local model dir %s failed (%s).", local_dir, e)
+            try:
+                self.model = WhisperModel(name, device="cpu", compute_type="int8",
+                                          cpu_threads=cpu_threads,
+                                          download_root=str(MODELS), local_files_only=True)
+                self.model_name = name
+                break
+            except Exception:
+                if name == "small.en" and (MODELS / "models--Systran--faster-whisper-base.en").exists():
+                    log.warning("small.en not cached and base.en is; skipping download to stay listening.")
+                    continue
+                try:
+                    self.model = WhisperModel(name, device="cpu", compute_type="int8",
+                                              cpu_threads=cpu_threads,
+                                              download_root=str(MODELS))
+                    self.model_name = name
+                    break
+                except Exception as e:
+                    last_exc = e
+                    log.warning("Whisper model %s unavailable (%s); trying fallback.", name, e)
+        else:
+            raise RuntimeError("No Whisper model could load: %s" % last_exc)
+        log.info("Whisper model loaded: %s (beam=%d, threads=%d)",
+                 self.model_name, self.beam_size, cpu_threads)
 
     def transcribe(self, audio) -> str:
         segments, _ = self.model.transcribe(
-            audio, language="en", beam_size=1, vad_filter=False, without_timestamps=True,
-            condition_on_previous_text=False,
-            initial_prompt="Draiks, Mohammed, Tharsith, Gay, Arthur, Author, bro, say less, open Spotify, play something good, close Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, open Brave, open VS Code, message Tharsith on WhatsApp saying, message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, access for sure, delete for sure, time to smash buddy, volume up, volume down, what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, opamp, flip-flop, thyristor, study, revision, timetable, wake me up, remind me, partner, reckon, EMF, transformer, induction motor, LVDT, search Google for, do not send to Arthur, refine Draiks, train Draiks, backtick, are you online, are you offline, offline mode, online mode.")
-        return " ".join(s.text for s in segments).strip()
+            preprocess_audio(audio), language="en", beam_size=self.beam_size,
+            best_of=self.beam_size, temperature=0.0, vad_filter=False,
+            without_timestamps=True, condition_on_previous_text=False,
+            no_speech_threshold=0.6, log_prob_threshold=-1.0,
+            compression_ratio_threshold=2.4,
+            initial_prompt=INITIAL_PROMPT)
+        kept = []
+        for s in segments:
+            if getattr(s, "no_speech_prob", 0) > 0.65:
+                continue
+            if getattr(s, "avg_logprob", 0) < -1.2:
+                continue
+            kept.append(s.text)
+        return " ".join(kept).strip()
 
 
 # ---------------- Voiceprint store ----------------
@@ -567,7 +665,7 @@ class Draiks:
         self.cfg = cfg
         self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
         self.listener = Listener(cfg.get("mic_device"))
-        self.stt = Transcriber(cfg.get("whisper_model", "base.en"))
+        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 5)), int(cfg.get("whisper_cpu_threads", 10)))
         self.store = load_voiceprint()
         self.paused = False
         self.last_pending_notice = 0
@@ -631,7 +729,7 @@ class Draiks:
         log.warning("Self-heal #%d at %s: %s", self.error_count, where, exc)
         try:
             if where == "stt":
-                self.stt = Transcriber(self.cfg.get("whisper_model", "base.en"))
+                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 5)), int(self.cfg.get("whisper_cpu_threads", 10)))
                 log.info("Self-heal: STT model reloaded.")
             elif where == "mic":
                 self.listener = Listener(self.cfg.get("mic_device"))
@@ -908,7 +1006,7 @@ class Draiks:
             return False
         if not ok:
             log.info("Wake heard, voice REJECTED (score %.3f < %.3f); ignored.", score,
-                     self.store.get("threshold", 0.78))
+                     self.store.get("threshold", 0.55))
             return False
         log.info("Wake accepted (%s, STT %dms). Heard: %r", "session cached" if score < 0 else f"score {score:.3f}", stt_ms, text)
         if self.pending_confirm:
@@ -965,6 +1063,14 @@ class Draiks:
                     if self.store and ok and extract_command(text) is None:
                         action = parse_command(text.strip().lower())
                         if action["action"] not in ("handoff", "none"):
+                            _, vscore = verify(audio, self.store)
+                            floor = float(self.cfg.get(
+                                "wake_window_chat_voice_floor", 0.42)) if action["action"] in ("chat", "greet") else float(
+                                self.cfg.get("wake_window_command_voice_floor", 0.32))
+                            if vscore < floor:
+                                log.info("Wake-window background speech rejected "
+                                         "(voice %.3f < %.2f): %r", vscore, floor, text)
+                                continue
                             log.info("Wake-window command: %r -> %s", text, action)
                             if not self.paused or action["action"] == "resume":
                                 self.execute(action, text)
@@ -1042,6 +1148,7 @@ def self_test(full=False):
         ("Draiks are we offline", "connectivity_status"),
         ("Draiks check the internet", "connectivity_status"),
         ("Draiks open YouTube", "open_generic"),
+        ("Draiks thank you", "chat"),
     ]
     for text, expected in cases:
         cmd = extract_command(text)
@@ -1075,7 +1182,7 @@ def self_test(full=False):
     print("Voiceprint enrolled:", bool(store))
     if full:
         cfg = load_config()
-        stt = Transcriber(cfg.get("whisper_model", "base.en"))
+        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 5)), int(cfg.get("whisper_cpu_threads", 10)))
         # synthetic speech via SAPI -> wav -> whisper
         wav_path = DATA / "selftest_tts.wav"
         DATA.mkdir(parents=True, exist_ok=True)

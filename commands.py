@@ -68,6 +68,8 @@ WORD_FIXES = {
     "emr": "emf", "e m f": "emf", "jaiks": "draiks", "drakes": "draiks",
     "bro code": "bro code", "say less": "say less",
     "off line": "offline", "on line": "online", "off-line": "offline",
+    "refine his tears": "refine his ears", "refine tears": "refine ears",
+    "rithoo": "rithu", "rehaan": "rehan", "mohamed": "mohammed",
 }
 
 
@@ -78,7 +80,8 @@ def fix_words(c: str) -> str:
 
 
 CONTACT_FIXES = {"darshid": "Tharsith", "tharsith": "Tharsith",
-                 "tharshith": "Tharsith", "gay": "Tharsith"}
+                 "tharshith": "Tharsith", "gay": "Tharsith",
+                 "rithu": "Rithuu", "ritu": "Rithuu", "rithoo": "Rithuu"}
 
 
 def fix_contact(name: str) -> str:
@@ -280,7 +283,7 @@ def parse_command(cmd: str) -> dict:
         (r"i am tired|so tired|sleepy|exhausted", "tired"),
         (r"exam|stressed|stress|nervous|scared", "exam"),
         (r"motivate me|motivation|give up", "motivate"),
-        (r"thank you|thanks", "thanks"),
+        (r"^(thank you|thanks)( so much| a lot| bro| partner)?$", "thanks"),
         (r"good morning", "morning"),
         (r"good night", "night"),
         (r"i am hungry|hungry", "hungry"),
@@ -291,7 +294,7 @@ def parse_command(cmd: str) -> dict:
         (r"do you like me|love you|best friend", "like"),
         (r"tell me something|say something|talk to me|chit chat|yap", "yap"),
         (r"sing|song for me", "sing"),
-        (r"bye|see you|goodbye", "bye"),
+        (r"^(bye|goodbye|see you later|see you tomorrow)$", "bye"),
     ]
     for pattern, topic in chat_patterns:
         if re.search(rf"\b({pattern})\b", c):
