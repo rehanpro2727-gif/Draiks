@@ -102,14 +102,36 @@ class Speaker:
         data, samplerate = sf.read(path, dtype="float32", always_2d=False)
         sd.play(data, samplerate, blocking=True)
 
-    def _speak_neural(self, text):
+    def _cache_path(self, text):
+        import hashlib
+        key = hashlib.sha1(f"{self.voice}|{self.pitch}|{text}".encode()).hexdigest()[:16]
+        cache_dir = DATA / "tts_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir / f"{key}.mp3"
+
+    def _generate(self, text, out):
         import asyncio
         import edge_tts
-        tts_dir = DATA / "tts"
-        tts_dir.mkdir(parents=True, exist_ok=True)
-        out = tts_dir / "draiks_say.mp3"
         communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch)
         asyncio.run(communicate.save(str(out)))
+
+    def prewarm(self, phrases):
+        """Pre-generate fixed replies in background so they play instantly."""
+        def _warm():
+            for phrase in phrases:
+                out = self._cache_path(phrase)
+                if not out.exists():
+                    try:
+                        self._generate(phrase, out)
+                    except Exception as e:
+                        log.warning("TTS prewarm failed for %r: %s", phrase, e)
+            log.info("TTS phrase cache warm (%d phrases).", len(phrases))
+        threading.Thread(target=_warm, daemon=True).start()
+
+    def _speak_neural(self, text):
+        out = self._cache_path(text)
+        if not out.exists():
+            self._generate(text, out)
         self._play_mp3(str(out))
 
     def _speak_sapi(self, text):
@@ -181,7 +203,7 @@ class Listener:
                     else:
                         silence = 0.0
                     dur = len(current) * 0.03
-                    if silence >= 0.9 or dur >= 12:
+                    if silence >= 0.45 or dur >= 12:
                         audio = np.concatenate(current)
                         speaking, current = False, []
                         if dur >= 0.45:
@@ -194,16 +216,17 @@ class Transcriber:
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
         try:  # prefer fully-offline load from local cache
-            self.model = WhisperModel(model_name, device="cpu", compute_type="int8",
+            self.model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=8,
                                       download_root=str(MODELS), local_files_only=True)
         except Exception:
-            self.model = WhisperModel(model_name, device="cpu", compute_type="int8",
+            self.model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=8,
                                       download_root=str(MODELS))
         log.info("Whisper model loaded: %s", model_name)
 
     def transcribe(self, audio) -> str:
         segments, _ = self.model.transcribe(
-            audio, language="en", beam_size=1, vad_filter=False,
+            audio, language="en", beam_size=1, vad_filter=False, without_timestamps=True,
+            condition_on_previous_text=False,
             initial_prompt="Draiks, open Spotify, open Brave, volume up, what is the time.")
         return " ".join(s.text for s in segments).strip()
 
@@ -271,6 +294,19 @@ class Draiks:
         self.paused = False
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
+        self.speaker.prewarm([
+            "Yes bro?", "Opening Spotify, bro.", "Opening Brave, bro.",
+            "Opening VS Code, bro.", "Opening Arthur chat, bro.",
+            "Closing Spotify.", "Closing Brave.", "Closing VS Code.",
+            "Volume up.", "Volume down.", "Volume mute.",
+            "Pausing. Say Draiks, resume, when you need me.",
+            "I am listening, bro.", "Yo bro, Draiks here. What do you need?",
+            "I am Draiks, your voice assistant. Only your voice runs me.",
+            "Say Draiks, yes, to confirm, or ignore me to cancel.",
+            "Logged that for Arthur, bro. He will pick it up.",
+            "Locking the PC, bro.", "Sleeping the PC, bro.",
+            "I will leave Arthur chat open, bro.",
+        ])
 
     def verify_session(self, audio):
         """Verify voice once; then trust the session for verify_session_seconds."""
@@ -334,7 +370,9 @@ class Draiks:
 
     def handle_utterance(self, audio) -> bool:
         """Returns True if a follow-up command utterance should be captured."""
+        t0 = time.time()
         text = self.stt.transcribe(audio)
+        stt_ms = int((time.time() - t0) * 1000)
         cmd = extract_command(text)
         if cmd is None:
             log.debug("Ignored non-wake utterance (%d chars)", len(text))
@@ -350,7 +388,7 @@ class Draiks:
             log.info("Wake heard, voice REJECTED (score %.3f < %.3f); ignored.", score,
                      self.store.get("threshold", 0.78))
             return False
-        log.info("Wake accepted (%s). Heard: %r", "session cached" if score < 0 else f"score {score:.3f}", text)
+        log.info("Wake accepted (%s, STT %dms). Heard: %r", "session cached" if score < 0 else f"score {score:.3f}", stt_ms, text)
         if self.pending_confirm:
             if "yes" in cmd or "confirm" in cmd:
                 kind, self.pending_confirm = self.pending_confirm, None
