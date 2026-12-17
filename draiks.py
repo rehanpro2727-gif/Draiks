@@ -276,7 +276,7 @@ class Draiks:
         """Verify voice once; then trust the session for verify_session_seconds."""
         if self.store and time.time() < self.verified_until:
             return True, -1.0  # cached session, skip verification entirely
-        ok, score = self.verify_session(audio)
+        ok, score = verify(audio, self.store)
         if ok:
             ttl = int(self.cfg.get("verify_session_seconds", 3600))
             self.verified_until = time.time() + ttl
