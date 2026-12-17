@@ -4,7 +4,7 @@ import re
 
 WAKE_VARIANTS = {
     "draiks", "draik", "drakes", "drake", "drex", "drax", "drayks",
-    "drikes", "dranks", "breaks", "draggs", "drak",
+    "drikes", "dranks", "breaks", "draggs", "drak", "jaiks", "draigs",
 }
 
 APP_ALIASES = {
@@ -65,6 +65,7 @@ WORD_FIXES = {
     "inducter": "inductor", "transister": "transistor",
     "op amp": "opamp", "flip flop": "flip-flop", "tiristor": "thyristor",
     "smash buddy": "smash buddy", "delete for sure": "delete for sure",
+    "emr": "emf", "e m f": "emf", "jaiks": "draiks", "drakes": "draiks",
     "bro code": "bro code", "say less": "say less",
 }
 
@@ -98,10 +99,28 @@ def _is_wake_token(tok: str) -> bool:
 def extract_command(text: str):
     """Return command text after the wake name, '' if wake only, None if no wake."""
     toks = normalise(text).split()
-    for i, tok in enumerate(toks[:4]):  # wake name must be near the start
+    for i, tok in enumerate(toks[:2]):  # wake name at start ("hey Draiks" ok); mid-sentence mentions ignored
         if _is_wake_token(tok):
             return " ".join(toks[i + 1:])
     return None
+
+
+
+STOPWORDS = {"the", "a", "an", "for", "of", "on", "in", "to", "please", "up",
+             "is", "are", "it", "that", "this", "me", "my", "you", "i"}
+
+
+def meaningful_words(text: str):
+    return [w for w in text.split() if w not in STOPWORDS]
+
+
+def clean_search_query(q: str) -> str:
+    """Strip filler Whisper adds around searches: 'search of google emf' -> 'emf'."""
+    q = q.strip()
+    q = re.sub(r"^(for|of|on|in)\s+(google\s+)?", "", q)
+    q = re.sub(r"\s+(on|in)\s+google$", "", q)
+    q = re.sub(r"^google\s+", "", q)
+    return q.strip()
 
 
 def parse_command(cmd: str) -> dict:
@@ -109,14 +128,25 @@ def parse_command(cmd: str) -> dict:
     c = fix_words(normalise(cmd))
     if not c:
         return {"action": "none"}
-    if re.search(r"\b(stop listening|pause|go to sleep|standby|be quiet)\b", c):
+    # Meta: talking ABOUT Draiks sending things -> answer locally, never forward.
+    if re.search(r"\b(why|what for)\b.*\b(send|sending|sent)\b.*\barthur\b", c) \
+            or re.search(r"\b(do not|dont|never|stop)\b.*\bsend\b.*\b(arthur|other)\b", c):
+        return {"action": "chat", "topic": "meta_send"}
+    # Negated fragments ("do not let him sleep") must never trigger the action.
+    if re.search(r"\b(do not|dont|never)\b.*\b(sleep|lock|open|close|send)\b", c):
+        return {"action": "none"}
+    if re.search(r"\b(stop listening|pause|standby|be quiet)\b", c) or c == "go to sleep":
         return {"action": "pause"}
     if re.match(r"(resume|start listening|wake up|listen again)\b", c):
         return {"action": "resume"}
-    if re.search(r"\b(lock)\b.*\b(pc|computer|screen|windows)?\b", c) and "lock" in c:
+    # Lock/sleep ONLY with an explicit PC object; bare "let him sleep" is a fragment.
+    if re.search(r"\block\b.*\b(pc|computer|screen|windows)\b", c):
         return {"action": "lock", "confirm": True}
-    if re.search(r"\b(sleep|hibernate)\b.*\b(pc|computer)?\b", c) and "sleep" in c:
+    if re.search(r"\b(sleep|hibernate)\b.*\b(pc|computer|windows|system)\b", c) \
+            or re.search(r"\bput\b.*\b(pc|computer)\b.*\bto sleep\b", c):
         return {"action": "sleep_pc", "confirm": True}
+    if re.search(r"\b(sleep|lock)\b", c) and len(c.split()) <= 5:
+        return {"action": "none"}  # fragment mentioning sleep/lock, no PC object
     if "volume" in c or "sound" in c or "mute" in c:
         if "mute" in c or "unmute" in c:
             return {"action": "volume", "value": "mute"}
@@ -174,13 +204,32 @@ def parse_command(cmd: str) -> dict:
     # Questions / search: mini-Arthur routing
     m = re.match(r"(?:search|google|look up)\s+(?:for\s+)?(.+)", c)
     if m and " on " not in c:
-        return {"action": "web_search", "site": "google", "query": m.group(1).strip()}
+        query = clean_search_query(m.group(1))
+        if len(meaningful_words(query)) >= 2:
+            return {"action": "web_search", "site": "google", "query": query}
+        return {"action": "none"}  # fragment search ("google emf", "search up")
     m = re.match(r"ask\s+(google)\s+(.+)", c)
     if m:
-        return {"action": "web_search", "site": "google", "query": m.group(2).strip()}
-    # General question -> Arthur answers (Draiks is mini-Arthur, Arthur is the brain)
-    if re.match(r"(what|who|when|where|why|how|explain|define|tell me about)\b", c) \
-            and not re.search(r"\b(time|date|day)\b", c):
+        query = clean_search_query(m.group(2))
+        if len(meaningful_words(query)) >= 2:
+            return {"action": "web_search", "site": "google", "query": query}
+        return {"action": "none"}
+    # Chit-chat questions stay local, never routed to Arthur.
+    if re.match(r"(how are you|whats up|what is up|who are you|how is it going)\b", c):
+        topic = "identity" if c.startswith("who are you") else "how_are_you"
+        return {"action": "chat", "topic": topic}
+    # General question -> Arthur answers (Draiks is mini-Arthur, Arthur is the brain).
+    # Real questions only: lone "what"/fragments are ignored, never forwarded.
+    words = c.split()
+    is_question = (
+        (re.match(r"(what|who|when|where|why|how)\b", c) and len(words) >= 3
+         and len(meaningful_words(c)) >= 2)
+        or (re.match(r"(explain|define)\b", c) and len(words) >= 2
+            and len(meaningful_words(c)) >= 1)
+        or (re.match(r"tell me about\b", c) and len(words) >= 4))
+    if re.match(r"(what|who|when|where|why|how|explain|define|tell me about)\b", c) and not is_question:
+        return {"action": "none"}
+    if is_question and not re.search(r"\b(time|date|day)\b", c):
         if re.search(r"\b(brief|briefly|short|quick|in short)\b", c):
             text = c + " Answer briefly and friendly, bro style."
         elif re.search(r"\b(detail|detailed|deeply|full)\b", c):
@@ -191,7 +240,10 @@ def parse_command(cmd: str) -> dict:
     # Websites in Brave: "open YouTube", "go to github.com", "search lofi on YouTube"
     m = re.match(r"search\s+(?:for\s+)?(.+?)\s+on\s+(youtube|google|gmail|github)$", c)
     if m:
-        return {"action": "web_search", "site": m.group(2), "query": m.group(1).strip()}
+        query = clean_search_query(m.group(1))
+        if len(meaningful_words(query)) >= 2:
+            return {"action": "web_search", "site": m.group(2), "query": query}
+        return {"action": "none"}
     m = re.match(r"(?:open|go to|visit)\s+(?:website\s+)?([a-z0-9-]+)[\s.](com|in|org|net|io|ai|co)$", c)
     if m:
         return {"action": "open_site", "url": f"https://{m.group(1)}.{m.group(2)}"}

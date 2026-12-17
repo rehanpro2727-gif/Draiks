@@ -107,7 +107,7 @@ class Speaker:
 
     def _cache_path(self, text):
         import hashlib
-        key = hashlib.sha1(f"{self.voice}|{self.pitch}|{self.rate_percent}|{text}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"v2-morgan|{self.voice}|{self.pitch}|{self.rate_percent}|{text}".encode()).hexdigest()[:16]
         cache_dir = DATA / "tts_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         return cache_dir / f"{key}.mp3"
@@ -122,20 +122,29 @@ class Speaker:
             communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch, rate=self.rate_percent)
             async def _save():
                 await asyncio.wait_for(communicate.save(str(tmp)), timeout=5)
-            asyncio.run(_save())
+            try:
+                asyncio.run(_save())
+            except Exception:
+                tmp.unlink(missing_ok=True)
+                raise
             tmp.replace(out)
 
     def prewarm(self, phrases):
         """Pre-generate fixed replies in background so they play instantly."""
         def _warm():
+            ok = failed = 0
             for phrase in phrases:
                 out = self._cache_path(phrase)
-                if not out.exists():
-                    try:
-                        self._generate(phrase, out)
-                    except Exception as e:
-                        log.warning("TTS prewarm failed for %r: %s", phrase, e)
-            log.info("TTS phrase cache warm (%d phrases).", len(phrases))
+                if out.exists():
+                    ok += 1
+                    continue
+                try:
+                    self._generate(phrase, out)
+                    ok += 1
+                except Exception as e:
+                    failed += 1
+                    log.warning("TTS prewarm failed for %r: %s: %s", phrase, type(e).__name__, e)
+            log.info("TTS phrase cache warm (%d/%d phrases, %d failed).", ok, len(phrases), failed)
         threading.Thread(target=_warm, daemon=True).start()
 
     def _speak_neural(self, text):
@@ -158,7 +167,7 @@ class Speaker:
                 try:
                     self._speak_neural(text)
                 except Exception as e:  # offline or edge-tts down: robot voice beats silence
-                    log.warning("Neural TTS failed (%s); falling back to SAPI", e)
+                    log.warning("Neural TTS failed (%s: %s); falling back to SAPI", type(e).__name__, e)
                     try:
                         self._speak_sapi(text)
                     except Exception as e2:  # never crash the listener for TTS
@@ -237,7 +246,7 @@ class Transcriber:
         segments, _ = self.model.transcribe(
             audio, language="en", beam_size=1, vad_filter=False, without_timestamps=True,
             condition_on_previous_text=False,
-            initial_prompt="Draiks, Mohammed, Tharsith, Gay, Arthur, Author, bro, say less, open Spotify, play something good, close Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, open Brave, open VS Code, message Tharsith on WhatsApp saying, message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, access for sure, delete for sure, time to smash buddy, volume up, volume down, what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, opamp, flip-flop, thyristor, study, revision, timetable, wake me up, remind me.")
+            initial_prompt="Draiks, Mohammed, Tharsith, Gay, Arthur, Author, bro, say less, open Spotify, play something good, close Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, open Brave, open VS Code, message Tharsith on WhatsApp saying, message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, access for sure, delete for sure, time to smash buddy, volume up, volume down, what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, opamp, flip-flop, thyristor, study, revision, timetable, wake me up, remind me, partner, reckon, EMF, transformer, induction motor, LVDT, search Google for, do not send to Arthur, refine Draiks, train Draiks, backtick.")
         return " ".join(s.text for s in segments).strip()
 
 
@@ -450,18 +459,23 @@ class Draiks:
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
         self.speaker.prewarm([
-            "Well now, partner. What'cha need?", "Opening Spotify.", "Opening Brave.",
-            "Opening VS Code.", "Opening Arthur chat.",
+            "Well now, partner. What'cha need?", "Draiks here, partner. Say the word.",
+            "Opening Spotify.", "Opening Brave.", "Opening VS Code.", "Opening Arthur chat.",
             "Closing Spotify.", "Closing Brave.", "Closing VS Code.",
             "Volume up.", "Volume down.", "Volume mute.",
             "Restin' now. Holler Draiks, resume, when you need me.",
-            "I'm listenin', partner. Go on.", "Yo, Draiks here. What you need?",
+            "I'm listenin', partner. Go on.",
             "Name's Draiks. I ride for you, and only you, partner.",
             "Say Draiks, yes, to confirm, or ignore me to cancel.",
             "Reckon I'll log that for Arthur, partner. He'll see to it.",
-            "Locking the PC.", "Sleeping the PC.",
+            "Done, sent that to Arthur.", "Locking the PC.", "Sleeping the PC.",
             "Ain't closin' Arthur's chat, partner.", "Sure thing, partner. Puttin' on somethin' good.",
             "Alright, that C drive stays locked, partner.", "Nothing's waiting on C drive access.",
+            "Easy, partner. I only send Arthur the real questions. Fragments stay with me.",
+            "All good, partner. Just keepin' watch over your PC. How's the grind?",
+            "Anytime, partner. That's what I'm here for.",
+            "Night, partner. Sleep well. I'll keep watch till you wake.",
+            "Later, partner. I'll be here. Just say my name.",
         ])
 
     def report_to_arthur(self, kind, detail):
@@ -671,8 +685,10 @@ class Draiks:
         elif kind == "chat":
             import random
             replies = {
-                "how_are_you": ["All good bro, just chilling in your PC, waiting on you. How's the grind?",
-                                "Living the dream bro. You good? Exam prep going alright?"],
+                "how_are_you": ["All good, partner. Just keepin' watch over your PC. How's the grind?",
+                                "Livin' the dream, partner. You good? Exam prep goin' alright?"],
+                "meta_send": ["Easy, partner. I only send Arthur the real questions. Fragments stay with me.",
+                              "Reckon that was a fragment, partner. I won't forward noise to Arthur."],
                 "joke": ["Why did the capacitor break up with the inductor? Too much reactance in the relationship.",
                          "I told Spotify a joke once. It skipped to the next track."],
                 "bored": ["Bored? Say the word, I'll open Spotify, YouTube, whatever. Or we yap.",
@@ -683,9 +699,9 @@ class Draiks:
                          "Exam fear is normal. You prepped, you grind, you smash it. Simple."],
                 "motivate": ["Listen bro, future you is counting on present you. Lock in.",
                              "No shortcuts, just reps. You're built for this, keep going."],
-                "thanks": ["Anytime bro, that's what I'm here for.", "Say less, always got you."],
+                "thanks": ["Anytime, partner. That's what I'm here for.", "Say less, partner. Always got you."],
                 "morning": ["Morning bro, rise and grind. Chai first or straight to work?"],
-                "night": ["Night bro, sleep well. I'll keep watch till you wake."],
+                "night": ["Night, partner. Sleep well. I'll keep watch till you wake."],
                 "hungry": ["Eat something proper bro, brain needs fuel. Want me to open something?"],
                 "sad": ["Hey, I'm here bro. Talk to me, or we put music on and chill. Your call."],
                 "happy": ["Love to hear it bro, keep that energy. What's the good news?"],
@@ -695,7 +711,7 @@ class Draiks:
                 "yap": ["Alright, yap mode on. What's on your mind bro?",
                         "Bet, let's talk. Exam, music, life, pick your poison."],
                 "sing": ["Bro my singing would crash Spotify. I'll play a real song instead, just say play something."],
-                "bye": ["Later bro, I'll be here. Just say my name."],
+                "bye": ["Later, partner. I'll be here. Just say my name."],
             }
             self.speaker.say(random.choice(replies.get(action["topic"], replies["yap"])))
         elif kind == "greet":
@@ -860,6 +876,12 @@ def self_test(full=False):
         ("Draiks open vs code", "open_app"), ("Draiks open Arthur", "open_app"),
         ("Draiks stop listening", "pause"), ("Draiks resume", "resume"),
         ("Draiks lock the pc", "lock"), ("Draiks write my essay", "handoff"),
+        ("Draiks what", "none"), ("Draiks google emf", "none"),
+        ("Draiks search up", "none"), ("Draiks let him sleep", "none"),
+        ("Draiks do not let him sleep", "none"),
+        ("Draiks what is resonance", "dictate"),
+        ("Draiks how are you", "chat"),
+        ("Draiks search fee exam questions", "web_search"),
     ]
     for text, expected in cases:
         cmd = extract_command(text)
