@@ -14,8 +14,8 @@ Only Mohammed's enrolled voice can run commands; other voices are ignored.
 Mic → energy VAD → **faster-whisper `tiny.en`** (CPU int8, offline) →
 wake-name check ("Draiks", fuzzy variants like drakes/drex) →
 **speaker verification** (log-mel voiceprint, numpy; threshold calibrated
-at enrollment) → command execution → spoken reply via **Windows SAPI**
-(pyttsx3, offline).
+at enrollment) → command execution → spoken reply via **edge-tts neural voice**
+(en-GB-RyanNeural, pitch -4Hz; Windows SAPI fallback offline).
 
 Privacy/security:
 - Non-wake speech is discarded; its transcript is never logged.

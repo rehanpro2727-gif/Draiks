@@ -2,3 +2,5 @@ sounddevice
 numpy
 pyttsx3
 faster-whisper
+edge-tts
+soundfile

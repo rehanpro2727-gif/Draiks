@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
     "whisper_model": "tiny.en",
     "verify_threshold": 0.78,
     "tts_rate": 178,
+    "tts_voice": "en-GB-RyanNeural",
+    "tts_pitch": "-4Hz",
     "mic_device": None,
 }
 
@@ -84,22 +86,50 @@ log = setup_logging()
 
 # ---------------- TTS ----------------
 class Speaker:
-    def __init__(self, rate=178):
+    """Neural voice via edge-tts (natural, Jarvis-like), SAPI fallback offline."""
+
+    def __init__(self, rate=178, voice="en-GB-RyanNeural", pitch="-4Hz"):
         self.rate = rate
+        self.voice = voice
+        self.pitch = pitch
         self.lock = threading.Lock()
+
+    def _play_mp3(self, path):
+        # Decode fully, then play through sounddevice: smooth, no MCI crackle.
+        import sounddevice as sd
+        import soundfile as sf
+        data, samplerate = sf.read(path, dtype="float32", always_2d=False)
+        sd.play(data, samplerate, blocking=True)
+
+    def _speak_neural(self, text):
+        import asyncio
+        import edge_tts
+        tts_dir = DATA / "tts"
+        tts_dir.mkdir(parents=True, exist_ok=True)
+        out = tts_dir / "draiks_say.mp3"
+        communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch)
+        asyncio.run(communicate.save(str(out)))
+        self._play_mp3(str(out))
+
+    def _speak_sapi(self, text):
+        import pyttsx3
+        engine = pyttsx3.init()
+        engine.setProperty("rate", self.rate)
+        engine.say(text)
+        engine.runAndWait()
+        engine.stop()
 
     def say(self, text):
         def _speak():
             with self.lock:
                 try:
-                    import pyttsx3
-                    engine = pyttsx3.init()
-                    engine.setProperty("rate", self.rate)
-                    engine.say(text)
-                    engine.runAndWait()
-                    engine.stop()
-                except Exception as e:  # never crash the listener for TTS
-                    log.warning("TTS failed: %s", e)
+                    self._speak_neural(text)
+                except Exception as e:  # offline or edge-tts down: robot voice beats silence
+                    log.warning("Neural TTS failed (%s); falling back to SAPI", e)
+                    try:
+                        self._speak_sapi(text)
+                    except Exception as e2:  # never crash the listener for TTS
+                        log.warning("TTS failed: %s", e2)
         threading.Thread(target=_speak, daemon=True).start()
         log.info("SAY: %s", text)
 
@@ -227,7 +257,7 @@ APP_PROC = {"spotify": "Spotify", "brave": "brave", "vscode": "Code"}
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.speaker = Speaker(cfg.get("tts_rate", 178))
+        self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-GB-RyanNeural"), cfg.get("tts_pitch", "-4Hz"))
         self.listener = Listener(cfg.get("mic_device"))
         self.stt = Transcriber(cfg.get("whisper_model", "tiny.en"))
         self.store = load_voiceprint()
@@ -356,7 +386,7 @@ def save_wav(path, audio):
 
 def enroll(auto=False):
     cfg = load_config()
-    speaker = Speaker(cfg.get("tts_rate", 178))
+    speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-GB-RyanNeural"), cfg.get("tts_pitch", "-4Hz"))
     listener = Listener(cfg.get("mic_device"))
     out_dir = DATA / "enrollment"
     out_dir.mkdir(parents=True, exist_ok=True)
