@@ -55,6 +55,7 @@ DEFAULT_CONFIG = {
     "tts_rate": 178,
     "tts_voice": "en-GB-RyanNeural",
     "tts_pitch": "-4Hz",
+    "verify_session_seconds": 3600,
     "mic_device": None,
 }
 
@@ -269,6 +270,18 @@ class Draiks:
         self.store = load_voiceprint()
         self.paused = False
         self.last_pending_notice = 0
+        self.verified_until = 0  # session trust: verify once, trusted for 1 hour
+
+    def verify_session(self, audio):
+        """Verify voice once; then trust the session for verify_session_seconds."""
+        if self.store and time.time() < self.verified_until:
+            return True, -1.0  # cached session, skip verification entirely
+        ok, score = self.verify_session(audio)
+        if ok:
+            ttl = int(self.cfg.get("verify_session_seconds", 3600))
+            self.verified_until = time.time() + ttl
+            log.info("Voice verified; session trusted for %d minutes.", ttl // 60)
+        return ok, score
 
     def execute(self, action: dict, raw_text: str):
         kind = action["action"]
@@ -326,7 +339,7 @@ class Draiks:
         if cmd is None:
             log.debug("Ignored non-wake utterance (%d chars)", len(text))
             return False
-        ok, score = verify(audio, self.store)
+        ok, score = self.verify_session(audio)
         if not self.store:
             log.info("Wake heard but ENROLLMENT PENDING; no command executed. Heard: %r", text)
             if time.time() - self.last_pending_notice > 600:
@@ -337,7 +350,7 @@ class Draiks:
             log.info("Wake heard, voice REJECTED (score %.3f < %.3f); ignored.", score,
                      self.store.get("threshold", 0.78))
             return False
-        log.info("Wake + voice verified (score %.3f). Heard: %r", score, text)
+        log.info("Wake accepted (%s). Heard: %r", "session cached" if score < 0 else f"score {score:.3f}", text)
         if self.pending_confirm:
             if "yes" in cmd or "confirm" in cmd:
                 kind, self.pending_confirm = self.pending_confirm, None
@@ -367,8 +380,8 @@ class Draiks:
         for audio in self.listener.utterances():
             try:
                 if time.time() < follow_up_until:
-                    # command-only follow-up after bare "Draiks": still verify voice
-                    ok, score = verify(audio, self.store)
+                    # command-only follow-up after bare "Draiks" (session trust applies)
+                    ok, score = self.verify_session(audio)
                     text = self.stt.transcribe(audio)
                     if self.store and ok and extract_command(text) is None:
                         log.info("Follow-up command (score %.3f): %r", score, text)
