@@ -53,9 +53,9 @@ DEFAULT_CONFIG = {
     "whisper_model": "base.en",
     "verify_threshold": 0.78,
     "tts_rate": 178,
-    "tts_voice": "en-US-GuyNeural",
-    "tts_pitch": "+2Hz",
-    "tts_rate_percent": "+6%",
+    "tts_voice": "en-US-ChristopherNeural",
+    "tts_pitch": "-10Hz",
+    "tts_rate_percent": "-8%",
     "verify_session_seconds": 3600,
     "mic_device": None,
 }
@@ -90,7 +90,7 @@ log = setup_logging()
 class Speaker:
     """Neural voice via edge-tts (natural, Jarvis-like), SAPI fallback offline."""
 
-    def __init__(self, rate=178, voice="en-US-GuyNeural", pitch="+2Hz", rate_percent="+6%"):
+    def __init__(self, rate=178, voice="en-US-ChristopherNeural", pitch="-10Hz", rate_percent="-8%"):
         self.rate = rate
         self.voice = voice
         self.pitch = pitch
@@ -440,7 +440,7 @@ def _open_store_app(app):
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-GuyNeural"), cfg.get("tts_pitch", "+2Hz"), cfg.get("tts_rate_percent", "+6%"))
+        self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
         self.listener = Listener(cfg.get("mic_device"))
         self.stt = Transcriber(cfg.get("whisper_model", "base.en"))
         self.store = load_voiceprint()
@@ -448,18 +448,18 @@ class Draiks:
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
         self.speaker.prewarm([
-            "Yo, what's up?", "Opening Spotify.", "Opening Brave.",
+            "Well now, partner. What'cha need?", "Opening Spotify.", "Opening Brave.",
             "Opening VS Code.", "Opening Arthur chat.",
             "Closing Spotify.", "Closing Brave.", "Closing VS Code.",
             "Volume up.", "Volume down.", "Volume mute.",
-            "Paused. Just say Draiks, resume, when you need me.",
-            "I'm listening, go on.", "Yo, Draiks here. What you need?",
-            "I'm Draiks, your voice assistant. I only listen to you.",
+            "Restin' now. Holler Draiks, resume, when you need me.",
+            "I'm listenin', partner. Go on.", "Yo, Draiks here. What you need?",
+            "Name's Draiks. I ride for you, and only you, partner.",
             "Say Draiks, yes, to confirm, or ignore me to cancel.",
-            "Got it, logged that for Arthur. He'll pick it up.",
+            "Reckon I'll log that for Arthur, partner. He'll see to it.",
             "Locking the PC.", "Sleeping the PC.",
-            "Nah, leaving Arthur chat open.", "Say less, playing something good on Spotify.",
-            "Alright, C drive stays locked.", "Nothing's waiting on C drive access.",
+            "Ain't closin' Arthur's chat, partner.", "Sure thing, partner. Puttin' on somethin' good.",
+            "Alright, that C drive stays locked, partner.", "Nothing's waiting on C drive access.",
         ])
 
     def report_to_arthur(self, kind, detail):
@@ -518,7 +518,7 @@ class Draiks:
             path, args = APPS["spotify"]
             if Path(path).exists():
                 _launch(path, args)
-                self.speaker.say("Say less, playing something good on Spotify.")
+                self.speaker.say("Sure thing, partner. Puttin' on somethin' good.")
                 def _press_play():
                     time.sleep(3.0)  # let Spotify load before play key
                     _volume_key(0xB3)  # VK_MEDIA_PLAY_PAUSE
@@ -650,7 +650,7 @@ class Draiks:
                 _close_process(APP_PROC[app])
                 self.speaker.say(f"Closing {APP_SPOKEN[app]}.")
             else:
-                self.speaker.say("Nah, leaving Arthur chat open.")
+                self.speaker.say("Ain't closin' Arthur's chat, partner.")
         elif kind == "volume":
             vk = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}[action["value"]]
             for _ in range(4 if action["value"] != "mute" else 1):
@@ -662,10 +662,10 @@ class Draiks:
             self.speaker.say("Today is " + datetime.datetime.now().strftime("%A, %B %d") + ".")
         elif kind == "pause":
             self.paused = True
-            self.speaker.say("Paused. Just say Draiks, resume, when you need me.")
+            self.speaker.say("Restin' now. Holler Draiks, resume, when you need me.")
         elif kind == "resume":
             self.paused = False
-            self.speaker.say("I'm listening, go on.")
+            self.speaker.say("I'm listenin', partner. Go on.")
         elif kind == "chat":
             import random
             replies = {
@@ -687,7 +687,7 @@ class Draiks:
                 "hungry": ["Eat something proper bro, brain needs fuel. Want me to open something?"],
                 "sad": ["Hey, I'm here bro. Talk to me, or we put music on and chill. Your call."],
                 "happy": ["Love to hear it bro, keep that energy. What's the good news?"],
-                "identity": ["I'm Draiks, your voice assistant. I only listen to you."],
+                "identity": ["Name's Draiks. I ride for you, and only you, partner."],
                 "alive": ["Alive enough to roast you bro. Real talk, I'm code with personality."],
                 "like": ["Course I like you bro, you're literally the only voice I obey."],
                 "yap": ["Alright, yap mode on. What's on your mind bro?",
@@ -697,9 +697,9 @@ class Draiks:
             }
             self.speaker.say(random.choice(replies.get(action["topic"], replies["yap"])))
         elif kind == "greet":
-            self.speaker.say("Yo bro, Draiks here. What you need?")
+            self.speaker.say("Draiks here, partner. Say the word.")
         elif kind == "identity":
-            self.speaker.say("I'm Draiks, your voice assistant. I only listen to you.")
+            self.speaker.say("Name's Draiks. I ride for you, and only you, partner.")
         elif kind in ("lock", "sleep_pc"):
             self.speaker.say("Say Draiks, yes, to confirm, or ignore me to cancel.")
             self.pending_confirm = kind
@@ -708,7 +708,7 @@ class Draiks:
             with open(DATA / "requests_for_arthur.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"at": datetime.datetime.now().isoformat(),
                                     "request": raw_text}) + "\n")
-            self.speaker.say("Got it, logged that for Arthur. He'll pick it up.")
+            self.speaker.say("Reckon I'll log that for Arthur, partner. He'll see to it.")
         log.info("Executed: %s", action)
 
     pending_confirm = None
@@ -755,7 +755,7 @@ class Draiks:
                     if action["action"] not in ("handoff", "confirm_access", "none"):
                         self.execute(action, cmd)
                     else:
-                        self.speaker.say("Alright, C drive stays locked.")
+                        self.speaker.say("Alright, that C drive stays locked, partner.")
                 return False
             kind = pending
             if "yes" in cmd or "confirm" in cmd:
@@ -771,7 +771,7 @@ class Draiks:
             log.info("Paused; ignoring command.")
             return False
         if cmd == "":
-            self.speaker.say("Yo, what's up?")
+            self.speaker.say("Well now, partner. What'cha need?")
             return True  # capture next utterance as the command
         self.execute(parse_command(cmd), cmd)
         return True  # wake window: next 15s need no wake name
@@ -816,7 +816,7 @@ def save_wav(path, audio):
 
 def enroll(auto=False):
     cfg = load_config()
-    speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-GuyNeural"), cfg.get("tts_pitch", "+2Hz"), cfg.get("tts_rate_percent", "+6%"))
+    speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
     listener = Listener(cfg.get("mic_device"))
     out_dir = DATA / "enrollment"
     out_dir.mkdir(parents=True, exist_ok=True)
