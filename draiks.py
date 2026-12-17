@@ -382,6 +382,40 @@ def find_file(query: str, include_c: bool = False, budget_s: float = 8.0):
 
 
 
+# ---------------- UI automation (messaging / dictation) ----------------
+def _key(vk):
+    ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+    time.sleep(0.05)
+    ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+
+
+def _hotkey(vk):
+    ctypes.windll.user32.keybd_event(0x11, 0, 0, 0)  # Ctrl down
+    time.sleep(0.05)
+    _key(vk)
+    ctypes.windll.user32.keybd_event(0x11, 0, 2, 0)  # Ctrl up
+
+
+def _paste(text):
+    env = dict(os.environ, DRAIKS_PASTE=text)
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Set-Clipboard -Value $env:DRAIKS_PASTE"],
+                   env=env, capture_output=True, timeout=10)
+    time.sleep(0.15)
+    _hotkey(0x56)  # Ctrl+V
+    time.sleep(0.2)
+
+
+def _open_store_app(app):
+    if app in APPS_FOLDER:
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{APPS_FOLDER[app]}"])
+    elif app == "discord":
+        lnk = find_start_menu_app("discord")
+        if lnk:
+            os.startfile(str(lnk))
+
+
+
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -484,6 +518,58 @@ class Draiks:
                  "ForEach-Object { $_.CloseMainWindow() | Out-Null }"],
                 capture_output=True, timeout=15)
             self.speaker.say(f"Closing {action['target']}.")
+        elif kind == "send_message":
+            name, app, msg = action["name"], action["app"], action["text"]
+            def _send():
+                try:
+                    _open_store_app(app)
+                    time.sleep(3.0)
+                    if app == "discord":
+                        _hotkey(0x4B)  # Ctrl+K quick switcher
+                        time.sleep(0.8)
+                        _paste(name)
+                        time.sleep(1.0)
+                        _key(0x0D)  # Enter: open chat
+                        time.sleep(1.0)
+                    else:  # whatsapp: Ctrl+F search chats
+                        _key(0x1B)  # Esc, clear any state
+                        time.sleep(0.3)
+                        _hotkey(0x46)  # Ctrl+F
+                        time.sleep(0.8)
+                        _paste(name)
+                        time.sleep(1.2)
+                        _key(0x28)  # Down to first result
+                        time.sleep(0.3)
+                        _key(0x0D)  # Enter: open chat
+                        time.sleep(1.0)
+                    _paste(msg)
+                    time.sleep(0.3)
+                    _key(0x0D)  # Enter: send
+                    self.speaker.say(f"Message sent to {name} on {app}.")
+                    log.info("Sent message to %s on %s: %r", name, app, msg)
+                except Exception as e:
+                    log.warning("send_message failed: %s", e)
+                    self.speaker.say(f"I could not send that on {app}.")
+            threading.Thread(target=_send, daemon=True).start()
+            self.speaker.say(f"Sending to {name} on {app}.")
+        elif kind == "dictate":
+            app, msg, send = action["app"], action["text"], action.get("send")
+            def _dictate():
+                try:
+                    _open_store_app(app)
+                    time.sleep(3.0)
+                    _paste(msg)
+                    if send:
+                        time.sleep(0.3)
+                        _key(0x0D)
+                        self.speaker.say(f"Sent to {app}.")
+                    else:
+                        self.speaker.say(f"Typed in {app}.")
+                    log.info("Dictated into %s (send=%s): %r", app, send, msg)
+                except Exception as e:
+                    log.warning("dictate failed: %s", e)
+                    self.speaker.say(f"I could not type in {app}.")
+            threading.Thread(target=_dictate, daemon=True).start()
         elif kind == "confirm_access":
             self.speaker.say("Nothing is waiting for C drive access.")
         elif kind == "close_app":
@@ -582,7 +668,7 @@ class Draiks:
             self.speaker.say("Yes?")
             return True  # capture next utterance as the command
         self.execute(parse_command(cmd), cmd)
-        return False
+        return True  # wake window: next 15s need no wake name
 
     def run(self):
         DATA.mkdir(parents=True, exist_ok=True)
@@ -593,16 +679,21 @@ class Draiks:
         for audio in self.listener.utterances():
             try:
                 if time.time() < follow_up_until:
-                    # command-only follow-up after bare "Draiks" (session trust applies)
+                    # Wake window (15s): commands need no "Draiks" prefix.
                     ok, score = self.verify_session(audio)
                     text = self.stt.transcribe(audio)
                     if self.store and ok and extract_command(text) is None:
-                        log.info("Follow-up command (score %.3f): %r", score, text)
-                        self.execute(parse_command(text), text)
-                        follow_up_until = 0
+                        action = parse_command(text.strip().lower())
+                        if action["action"] not in ("handoff", "none"):
+                            log.info("Wake-window command: %r -> %s", text, action)
+                            if not self.paused or action["action"] == "resume":
+                                self.execute(action, text)
+                            follow_up_until = time.time() + 15
+                            continue
+                        log.info("Wake-window non-command ignored: %r", text)
                         continue
                 if self.handle_utterance(audio):
-                    follow_up_until = time.time() + 8
+                    follow_up_until = time.time() + 15
             except Exception:
                 log.exception("Error handling utterance; continuing to listen.")
 

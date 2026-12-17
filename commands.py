@@ -41,6 +41,14 @@ def fix_app_name(target: str) -> str:
     return target
 
 
+CONTACT_FIXES = {"darshid": "Tharsith", "tharsith": "Tharsith",
+                 "tharshith": "Tharsith", "gay": "Tharsith"}
+
+
+def fix_contact(name: str) -> str:
+    return CONTACT_FIXES.get(name.strip().lower(), name.strip().title())
+
+
 def normalise(text: str) -> str:
     text = text.lower()
     text = re.sub(r"[^a-z0-9\s]", " ", text)
@@ -91,6 +99,28 @@ def parse_command(cmd: str) -> dict:
         return {"action": "play_spotify"}
     if re.search(r"\bplay\b.*\b(music|something|song|songs)\b", c):
         return {"action": "play_spotify"}
+    # Messaging: "message Tharsith on WhatsApp saying hi bro"
+    m = re.match(r"(?:message|text|send a message to|send message to)\s+(.+?)\s+(?:on|in|via)\s+(whatsapp|discord)\s+(?:saying|that)\s+(.+)", c)
+    if m:
+        return {"action": "send_message", "name": fix_contact(m.group(1)),
+                "app": m.group(2), "text": m.group(3).strip()}
+    m = re.match(r"(?:message|text)\s+(.+?)\s+(?:saying|that)\s+(.+)", c)
+    if m:
+        return {"action": "send_message", "name": fix_contact(m.group(1)),
+                "app": "whatsapp", "text": m.group(2).strip()}
+    m = re.match(r"send\s+(.+?)\s+to\s+(.+?)\s+(?:on|in|via)\s+(whatsapp|discord)$", c)
+    if m:
+        return {"action": "send_message", "name": fix_contact(m.group(2)),
+                "app": m.group(3), "text": m.group(1).strip()}
+    # Dictation into AI chat boxes: "type hello in Claude and send" / "ask ChatGPT ..."
+    m = re.match(r"(?:type|write|dictate)\s+(.+?)\s+(?:in|into|on)\s+(claude|chatgpt|cloud|chagipity)(\s+and send)?$", c)
+    if m:
+        return {"action": "dictate", "app": fix_app_name(m.group(2)),
+                "text": m.group(1).strip(), "send": bool(m.group(3))}
+    m = re.match(r"ask\s+(claude|chatgpt|cloud|chagipity)\s+(.+)", c)
+    if m:
+        return {"action": "dictate", "app": fix_app_name(m.group(1)),
+                "text": m.group(2).strip(), "send": True}
     if "access for sure" in c:
         return {"action": "confirm_access"}
     m = re.search(r"\b(open|launch|start|play)\b\s+(.+)", c)
