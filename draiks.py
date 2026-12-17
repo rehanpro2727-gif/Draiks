@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import queue
+import socket
 import subprocess
 import sys
 import threading
@@ -32,7 +33,7 @@ MODELS = BASE / "models"
 SR = 16000
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from commands import extract_command, parse_command  # noqa: E402
+from commands import extract_command, parse_command, requires_internet, offline_blocked_reply  # noqa: E402
 import voiceprint as vp  # noqa: E402
 
 ENROLL_SENTENCES = [
@@ -58,6 +59,9 @@ DEFAULT_CONFIG = {
     "tts_rate_percent": "-8%",
     "verify_session_seconds": 3600,
     "mic_device": None,
+    "connectivity_check_seconds": 12,
+    "connectivity_fail_threshold": 2,
+    "force_offline": False,
 }
 
 
@@ -97,6 +101,8 @@ class Speaker:
         self.rate_percent = rate_percent
         self.lock = threading.Lock()
         self.gen_lock = threading.Lock()
+        self.online = True  # connectivity monitor flips this; offline = no neural generation
+        self.prewarm_phrases = []
 
     def _play_mp3(self, path):
         # Decode fully, then play through sounddevice: smooth, no MCI crackle.
@@ -131,6 +137,10 @@ class Speaker:
 
     def prewarm(self, phrases):
         """Pre-generate fixed replies in background so they play instantly."""
+        self.prewarm_phrases = list(phrases)
+        if not self.online:
+            log.info("TTS prewarm skipped (offline); cached phrases + SAPI will cover replies.")
+            return
         def _warm():
             ok = failed = 0
             for phrase in phrases:
@@ -150,8 +160,10 @@ class Speaker:
     def _speak_neural(self, text):
         out = self._cache_path(text)
         if not out.exists():
+            if not self.online:
+                raise ConnectionError("offline: skipping neural TTS generation")
             self._generate(text, out)
-        self._play_mp3(str(out))
+        self._play_mp3(str(out))  # cached Morgan voice plays fine offline
 
     def _speak_sapi(self, text):
         import pyttsx3
@@ -174,6 +186,108 @@ class Speaker:
                         log.warning("TTS failed: %s", e2)
         threading.Thread(target=_speak, daemon=True).start()
         log.info("SAY: %s", text)
+
+
+
+# ---------------- Connectivity (automatic offline/online mode) ----------------
+def _probe_internet(timeout=2.0):
+    """True if the internet is reachable. Socket to public DNS, DNS fallback."""
+    for host in ("1.1.1.1", "8.8.8.8"):
+        try:
+            with socket.create_connection((host, 53), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    try:
+        socket.getaddrinfo("dns.google", 53, proto=socket.IPPROTO_TCP)
+        return True
+    except OSError:
+        return False
+
+
+class ConnectivityMonitor:
+    """Background thread: auto offline/online mode, Mohammed touches nothing.
+
+    Hysteresis: N consecutive failed probes -> offline; 1 success -> online.
+    Simulation: config force_offline=true or env DRAIKS_FORCE_OFFLINE=1
+    (never disconnect the real internet to test).
+    """
+
+    def __init__(self, cfg, on_transition=None, probe_fn=None):
+        self.interval = max(5, int(cfg.get("connectivity_check_seconds", 12)))
+        self.fail_threshold = max(1, int(cfg.get("connectivity_fail_threshold", 2)))
+        self.force_offline = bool(cfg.get("force_offline")) or os.environ.get("DRAIKS_FORCE_OFFLINE") == "1"
+        self.force_online = os.environ.get("DRAIKS_FORCE_ONLINE") == "1"
+        self.on_transition = on_transition
+        self.probe_fn = probe_fn or _probe_internet
+        self._online = True
+        self._failures = 0
+        self._lock = threading.Lock()
+        self.last_check = 0.0
+
+    def is_online(self):
+        with self._lock:
+            return self._online
+
+    def _probe(self):
+        if self.force_offline:
+            return False
+        if self.force_online:
+            return True
+        return self.probe_fn()
+
+    def _record(self, reachable):
+        """Feed one probe result; returns 'online'/'offline' on transition else None."""
+        with self._lock:
+            self.last_check = time.time()
+            if reachable:
+                self._failures = 0
+                if not self._online:
+                    self._online = True
+                    return "online"
+            else:
+                self._failures += 1
+                if self._online and self._failures >= self.fail_threshold:
+                    self._online = False
+                    return "offline"
+            return None
+
+    def check_now(self):
+        transition = self._record(self._probe())
+        if transition:
+            self._announce(transition)
+        return self.is_online()
+
+    def _announce(self, transition):
+        log.info("Connectivity: %s mode (auto).", transition.upper())
+        if self.on_transition:
+            try:
+                self.on_transition(transition)
+            except Exception as e:
+                log.warning("Connectivity transition handler failed: %s", e)
+
+    def start(self):
+        # Determine initial state up front so the log shows the starting mode.
+        reachable = self._probe()
+        with self._lock:
+            self._online = reachable
+            self._failures = 0 if reachable else self.fail_threshold
+            self.last_check = time.time()
+        log.info("Connectivity: starting in %s mode (auto monitor every %ds).",
+                 "ONLINE" if reachable else "OFFLINE", self.interval)
+        if self.on_transition:
+            try:
+                self.on_transition("online" if reachable else "offline", initial=True)
+            except TypeError:
+                self.on_transition("online" if reachable else "offline")
+        def _loop():
+            while True:
+                time.sleep(self.interval)
+                try:
+                    self.check_now()
+                except Exception as e:
+                    log.warning("Connectivity probe failed: %s", e)
+        threading.Thread(target=_loop, daemon=True, name="connectivity").start()
 
 
 # ---------------- Audio capture + VAD ----------------
@@ -246,7 +360,7 @@ class Transcriber:
         segments, _ = self.model.transcribe(
             audio, language="en", beam_size=1, vad_filter=False, without_timestamps=True,
             condition_on_previous_text=False,
-            initial_prompt="Draiks, Mohammed, Tharsith, Gay, Arthur, Author, bro, say less, open Spotify, play something good, close Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, open Brave, open VS Code, message Tharsith on WhatsApp saying, message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, access for sure, delete for sure, time to smash buddy, volume up, volume down, what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, opamp, flip-flop, thyristor, study, revision, timetable, wake me up, remind me, partner, reckon, EMF, transformer, induction motor, LVDT, search Google for, do not send to Arthur, refine Draiks, train Draiks, backtick.")
+            initial_prompt="Draiks, Mohammed, Tharsith, Gay, Arthur, Author, bro, say less, open Spotify, play something good, close Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, open Brave, open VS Code, message Tharsith on WhatsApp saying, message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, access for sure, delete for sure, time to smash buddy, volume up, volume down, what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, opamp, flip-flop, thyristor, study, revision, timetable, wake me up, remind me, partner, reckon, EMF, transformer, induction motor, LVDT, search Google for, do not send to Arthur, refine Draiks, train Draiks, backtick, are you online, are you offline, offline mode, online mode.")
         return " ".join(s.text for s in segments).strip()
 
 
@@ -458,6 +572,10 @@ class Draiks:
         self.paused = False
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
+        self.offline_blocked_pending = False  # an online-only command was refused offline
+        self.queued_offline = 0  # handoffs queued for Arthur while offline
+        self.connectivity = ConnectivityMonitor(cfg, on_transition=self._on_connectivity)
+        self.speaker.online = self.connectivity._probe()  # correct TTS mode from boot, even offline
         self.speaker.prewarm([
             "Well now, partner. What'cha need?", "Draiks here, partner. Say the word.",
             "Opening Spotify.", "Opening Brave.", "Opening VS Code.", "Opening Arthur chat.",
@@ -476,7 +594,26 @@ class Draiks:
             "Anytime, partner. That's what I'm here for.",
             "Night, partner. Sleep well. I'll keep watch till you wake.",
             "Later, partner. I'll be here. Just say my name.",
+            "We're offline, partner. Can't reach Google right now. Files and apps still work fine.",
+            "We're online, partner. Full power.",
+            "Back online, partner.",
         ])
+
+    def _on_connectivity(self, transition, initial=False):
+        """Auto offline/online: log always, speak only when it matters to Mohammed."""
+        self.speaker.online = (transition == "online")
+        if transition == "online" and not initial:
+            if self.speaker.prewarm_phrases:
+                self.speaker.prewarm(self.speaker.prewarm_phrases)
+            if self.offline_blocked_pending or self.queued_offline:
+                queued = self.queued_offline
+                self.offline_blocked_pending = False
+                self.queued_offline = 0
+                log.info("Back online; %d queued request(s) waiting for Arthur.", queued)
+                self.speaker.say("Back online, partner." + (
+                    f" {queued} queued request{'s' if queued != 1 else ''} logged for Arthur." if queued else ""))
+        # Going offline: log-only, never interrupt (e.g. studying). The next
+        # online-only command gets the spoken offline explanation instead.
 
     def report_to_arthur(self, kind, detail):
         """Escalate to Arthur only when Draiks cannot fix it himself."""
@@ -522,6 +659,18 @@ class Draiks:
 
     def execute(self, action: dict, raw_text: str):
         kind = action["action"]
+        if kind == "connectivity_status":
+            online = self.connectivity.is_online()
+            self.speaker.say("We're online, partner. Full power." if online else
+                             "We're offline, partner. Local apps, files, Spotify and chit-chat still work. "
+                             "Google, Arthur and messaging wait for internet.")
+            log.info("Executed: %s -> online=%s", action, online)
+            return
+        if not self.connectivity.is_online() and requires_internet(action, set(SITES)):
+            self.offline_blocked_pending = True
+            log.info("Offline: gated online-only action %s (heard %r)", action, raw_text)
+            self.speaker.say(offline_blocked_reply(action))
+            return
         if kind == "open_app":
             app = action["app"]
             path, args = APPS[app]
@@ -723,10 +872,16 @@ class Draiks:
             self.pending_confirm = kind
         elif kind == "handoff":
             DATA.mkdir(parents=True, exist_ok=True)
+            offline = not self.connectivity.is_online()
             with open(DATA / "requests_for_arthur.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"at": datetime.datetime.now().isoformat(),
-                                    "request": raw_text}) + "\n")
-            self.speaker.say("Reckon I'll log that for Arthur, partner. He'll see to it.")
+                                    "request": raw_text,
+                                    "queued_offline": offline}) + "\n")
+            if offline:
+                self.queued_offline += 1
+                self.speaker.say("We're offline, partner. Queued that for Arthur; he'll get it when we're back online.")
+            else:
+                self.speaker.say("Reckon I'll log that for Arthur, partner. He'll see to it.")
         log.info("Executed: %s", action)
 
     pending_confirm = None
@@ -799,6 +954,7 @@ class Draiks:
         (DATA / "draiks.pid").write_text(str(os.getpid()))
         mode = "ENROLLED" if self.store else "ENROLLMENT PENDING (commands disabled)"
         log.info("Draiks started. Mode: %s. Wake name: Draiks.", mode)
+        self.connectivity.start()
         follow_up_until = 0
         for audio in self.listener.utterances():
             try:
@@ -882,6 +1038,10 @@ def self_test(full=False):
         ("Draiks what is resonance", "dictate"),
         ("Draiks how are you", "chat"),
         ("Draiks search fee exam questions", "web_search"),
+        ("Draiks are you online", "connectivity_status"),
+        ("Draiks are we offline", "connectivity_status"),
+        ("Draiks check the internet", "connectivity_status"),
+        ("Draiks open YouTube", "open_generic"),
     ]
     for text, expected in cases:
         cmd = extract_command(text)
@@ -889,6 +1049,20 @@ def self_test(full=False):
         status = "OK " if got == expected else "FAIL"
         print(f"{status} {text!r} -> {got} (expected {expected})")
     print("Non-wake ignored:", extract_command("open spotify please") is None)
+    # Offline gating: online-only refused, local actions allowed.
+    gate_cases = [("search fee exam questions", True), ("open youtube", True),
+                  ("message tharsith on whatsapp saying hi", True),
+                  ("what is resonance", True), ("open spotify", False),
+                  ("open file notes", False), ("volume up", False),
+                  ("what is the time", False), ("how are you", False),
+                  ("are you offline", False)]
+    for cmd, expected in gate_cases:
+        got = requires_internet(parse_command(cmd), set(SITES))
+        print(f"{'OK ' if got == expected else 'FAIL'} offline-gate {cmd!r} -> {got} (expected {expected})")
+    # Monitor hysteresis: 2 fails -> offline, 1 success -> online.
+    mon = ConnectivityMonitor({}, probe_fn=lambda: True)
+    seq = [mon._record(r) for r in (False, False, False, True, False, True)]
+    print("Monitor hysteresis:", seq, "(expected [None, 'offline', None, 'online', None, None])")
     # synthetic embedding sanity: same harmonic stack vs different
     t = np.arange(SR * 2) / SR
     a = (0.5 * np.sin(2 * np.pi * 120 * t) + 0.3 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)

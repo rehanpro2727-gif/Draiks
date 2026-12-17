@@ -1,1 +1,1 @@
-{"mic_device": null, "tts_rate": 178, "verify_threshold": 0.78, "wake_name": "Draiks", "whisper_model": "base.en", "tts_voice": "en-US-ChristopherNeural", "tts_pitch": "-10Hz", "verify_session_seconds": 3600, "tts_rate_percent": "-8%"}
+{"mic_device": null, "tts_rate": 178, "verify_threshold": 0.78, "wake_name": "Draiks", "whisper_model": "base.en", "tts_voice": "en-US-ChristopherNeural", "tts_pitch": "-10Hz", "verify_session_seconds": 3600, "tts_rate_percent": "-8%", "connectivity_check_seconds": 12, "connectivity_fail_threshold": 2, "force_offline": false}

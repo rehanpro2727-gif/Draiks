@@ -67,6 +67,7 @@ WORD_FIXES = {
     "smash buddy": "smash buddy", "delete for sure": "delete for sure",
     "emr": "emf", "e m f": "emf", "jaiks": "draiks", "drakes": "draiks",
     "bro code": "bro code", "say less": "say less",
+    "off line": "offline", "on line": "online", "off-line": "offline",
 }
 
 
@@ -135,6 +136,10 @@ def parse_command(cmd: str) -> dict:
     # Negated fragments ("do not let him sleep") must never trigger the action.
     if re.search(r"\b(do not|dont|never)\b.*\b(sleep|lock|open|close|send)\b", c):
         return {"action": "none"}
+    # Connectivity status: answered locally, online or offline.
+    if re.search(r"\b(are you|are we|is draiks|is the internet|internet|connection)\b.*\b(online|offline|connected|working)\b", c) \
+            or re.search(r"\b(online or offline|offline or online|check (the )?(internet|connection)|internet status|connection status)\b", c):
+        return {"action": "connectivity_status"}
     if re.search(r"\b(stop listening|pause|standby|be quiet)\b", c) or c == "go to sleep":
         return {"action": "pause"}
     if re.match(r"(resume|start listening|wake up|listen again)\b", c):
@@ -296,3 +301,51 @@ def parse_command(cmd: str) -> dict:
     if re.search(r"\b(who are you|your name)\b", c):
         return {"action": "identity"}
     return {"action": "handoff", "text": c}
+
+
+# ---------------- Offline / online gating ----------------
+# Actions that cannot work without internet. Everything else (open/close
+# desktop apps incl. Spotify, open files, volume, time/date, lock/sleep,
+# pause/resume, chit-chat, wake + voice verification, local STT) is offline-safe.
+ONLINE_ONLY_ACTIONS = {"web_search", "open_site", "send_message", "dictate"}
+
+# open_generic targets that are actually websites in Brave (mirror of SITES
+# in draiks.py); opening these needs internet, opening local apps does not.
+ONLINE_SITE_TARGETS = {
+    "youtube", "gmail", "github", "google", "instagram", "reddit", "twitter",
+    "x", "linkedin web", "grok", "chatgpt web", "claude web", "spotify web",
+    "whatsapp web", "discord web", "drive", "google drive", "maps",
+    "google maps", "amazon", "flipkart", "netflix",
+}
+
+
+def requires_internet(action: dict, site_targets=None) -> bool:
+    """True if this parsed action needs internet and must be gated offline."""
+    kind = action.get("action")
+    if kind in ONLINE_ONLY_ACTIONS:
+        return True
+    if kind == "open_app" and action.get("app") == "arthur":
+        return True  # Arthur chat is a web app in Brave
+    if kind == "open_generic":
+        targets = site_targets if site_targets is not None else ONLINE_SITE_TARGETS
+        return (action.get("target") or "").strip().lower() in targets
+    return False
+
+
+def offline_blocked_reply(action: dict) -> str:
+    """Arthur Morgan spoken line when an online-only action is tried offline."""
+    kind = action.get("action")
+    if kind == "web_search":
+        return "We're offline, partner. Can't reach Google right now. Files and apps still work fine."
+    if kind == "open_site" or kind == "open_generic":
+        return "We're offline, partner. That site won't load. Local apps and files still work."
+    if kind == "send_message":
+        app = action.get("app", "that app")
+        return f"We're offline, partner. Can't send on {app} till the internet's back."
+    if kind == "dictate":
+        app = action.get("app", "arthur")
+        who = "Arthur" if app == "arthur" else app
+        return f"We're offline, partner. Can't reach {who} right now. Ask me again when we're back online."
+    if kind == "open_app":
+        return "We're offline, partner. Arthur chat needs internet. Everything local still works."
+    return "We're offline, partner. That needs internet. Local apps and files still work fine."
