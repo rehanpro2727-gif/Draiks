@@ -94,6 +94,7 @@ class Speaker:
         self.voice = voice
         self.pitch = pitch
         self.lock = threading.Lock()
+        self.gen_lock = threading.Lock()
 
     def _play_mp3(self, path):
         # Decode fully, then play through sounddevice: smooth, no MCI crackle.
@@ -112,8 +113,13 @@ class Speaker:
     def _generate(self, text, out):
         import asyncio
         import edge_tts
-        communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch)
-        asyncio.run(communicate.save(str(out)))
+        with self.gen_lock:
+            if out.exists():
+                return
+            tmp = out.with_suffix(".tmp.mp3")
+            communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch)
+            asyncio.run(communicate.save(str(tmp)))
+            tmp.replace(out)
 
     def prewarm(self, phrases):
         """Pre-generate fixed replies in background so they play instantly."""
@@ -284,6 +290,98 @@ APP_SPOKEN = {"spotify": "Spotify", "brave": "Brave", "vscode": "VS Code", "arth
 APP_PROC = {"spotify": "Spotify", "brave": "brave", "vscode": "Code"}
 
 
+# ---------------- Generic app / file access ----------------
+# Mohammed's rule: Draiks may access everything EXCEPT Local Disk C.
+# C: is searched/opened only after Mohammed says "access for sure".
+APPS_FOLDER = {
+    "whatsapp": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+    "claude": "Claude_pzs8sxrjxfjjc!Claude",
+    "chatgpt": "OpenAI.Codex_2p2nqsd0c76g0!App",
+    "linkedin": "7EE7776C.LinkedInforWindows_w1wdnht996qgy!App",
+    "teams": "MSTeams_8wekyb3d8bbwe!MSTeams",
+    "microsoft teams": "MSTeams_8wekyb3d8bbwe!MSTeams",
+    "outlook": "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
+}
+URI_APPS = {
+    "settings": "ms-settings:", "file explorer": "explorer.exe",
+    "explorer": "explorer.exe", "calculator": "calc.exe",
+    "notepad": "notepad.exe", "paint": "mspaint.exe",
+    "terminal": "wt.exe", "powershell": "powershell.exe",
+    "task manager": "taskmgr.exe", "camera": "microsoft.windows.camera:",
+    "photos": "ms-photos:", "store": "ms-windows-store:",
+    "microsoft store": "ms-windows-store:",
+}
+SKIP_DIRS = {"$recycle.bin", "system volume information", "node_modules",
+             ".git", "windows", "program files", "program files (x86)",
+             "programdata", "appdata", "__pycache__", ".venv"}
+
+
+def find_start_menu_app(target: str):
+    """Fuzzy-match a Start Menu / Desktop shortcut by spoken name."""
+    import difflib
+    roots = [
+        Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
+        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft/Windows/Start Menu/Programs",
+        Path.home() / "Desktop",
+        Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop",
+    ]
+    best, best_score = None, 0.0
+    for root in roots:
+        if not root.exists():
+            continue
+        for lnk in root.rglob("*.lnk"):
+            name = lnk.stem.lower()
+            if any(bad in name for bad in ("uninstall", "reset", "help", "readme", "website")):
+                continue
+            if target in name or name in target:
+                score = 0.95
+            else:
+                score = difflib.SequenceMatcher(None, target, name).ratio()
+            if score > best_score:
+                best, best_score = lnk, score
+    return best if best_score >= 0.62 else None
+
+
+def find_file(query: str, include_c: bool = False, budget_s: float = 8.0):
+    """Search non-C drives (C only with permission) for a file/folder by name."""
+    import string
+    tokens = [tok for tok in query.lower().split() if len(tok) > 1]
+    if not tokens:
+        return None
+    deadline = time.time() + budget_s
+    matches = []
+    for letter in string.ascii_uppercase:
+        if letter == "C" and not include_c:
+            continue
+        if letter == "C" and include_c:
+            roots = [Path.home(), Path(r"C:\Users\Public")]
+        else:
+            root = Path(f"{letter}:\\")
+            if not root.exists():
+                continue
+            roots = [root]
+        for root in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                if time.time() > deadline:
+                    break
+                depth = len(Path(dirpath).parts) - len(root.parts)
+                dirnames[:] = [d for d in dirnames
+                               if d.lower() not in SKIP_DIRS and not d.startswith(".")]
+                if depth >= 6:
+                    dirnames[:] = []
+                for name in dirnames + filenames:
+                    low = name.lower()
+                    if all(tok in low for tok in tokens):
+                        matches.append(Path(dirpath) / name)
+                        if len(matches) >= 20:
+                            break
+    if not matches:
+        return None
+    matches.sort(key=lambda p: (len(p.parts), len(p.name)))
+    return matches[0]
+
+
+
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -295,17 +393,18 @@ class Draiks:
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
         self.speaker.prewarm([
-            "Yes bro?", "Opening Spotify, bro.", "Opening Brave, bro.",
-            "Opening VS Code, bro.", "Opening Arthur chat, bro.",
+            "Yes?", "Opening Spotify.", "Opening Brave.",
+            "Opening VS Code.", "Opening Arthur chat.",
             "Closing Spotify.", "Closing Brave.", "Closing VS Code.",
             "Volume up.", "Volume down.", "Volume mute.",
             "Pausing. Say Draiks, resume, when you need me.",
-            "I am listening, bro.", "Yo bro, Draiks here. What do you need?",
+            "I am listening.", "Draiks here. What do you need?",
             "I am Draiks, your voice assistant. Only your voice runs me.",
             "Say Draiks, yes, to confirm, or ignore me to cancel.",
-            "Logged that for Arthur, bro. He will pick it up.",
-            "Locking the PC, bro.", "Sleeping the PC, bro.",
-            "I will leave Arthur chat open, bro.",
+            "Logged that for Arthur. He will pick it up.",
+            "Locking the PC.", "Sleeping the PC.",
+            "I will leave Arthur chat open.", "Playing something good on Spotify.",
+            "C drive access cancelled.", "Nothing is waiting for C drive access.",
         ])
 
     def verify_session(self, audio):
@@ -326,16 +425,69 @@ class Draiks:
             path, args = APPS[app]
             if Path(path).exists():
                 _launch(path, args)
-                self.speaker.say(f"Opening {APP_SPOKEN[app]}, bro.")
+                self.speaker.say(f"Opening {APP_SPOKEN[app]}.")
             else:
                 self.speaker.say(f"I could not find {APP_SPOKEN[app]} installed.")
+        elif kind == "play_spotify":
+            path, args = APPS["spotify"]
+            if Path(path).exists():
+                _launch(path, args)
+                self.speaker.say("Playing something good on Spotify.")
+                def _press_play():
+                    time.sleep(3.0)  # let Spotify load before play key
+                    _volume_key(0xB3)  # VK_MEDIA_PLAY_PAUSE
+                threading.Thread(target=_press_play, daemon=True).start()
+            else:
+                self.speaker.say("I could not find Spotify installed.")
+        elif kind in ("open_generic", "open_file"):
+            target = action.get("target") or action.get("query", "")
+            if kind == "open_generic" and target in APPS_FOLDER:
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{APPS_FOLDER[target]}"])
+                self.speaker.say(f"Opening {target}.")
+                log.info("Executed: %s", action)
+                return
+            if kind == "open_generic" and target in URI_APPS:
+                try:
+                    os.startfile(URI_APPS[target])
+                    self.speaker.say(f"Opening {target}.")
+                    log.info("Executed: %s", action)
+                    return
+                except Exception:
+                    pass
+            if kind == "open_generic":
+                lnk = find_start_menu_app(target)
+                if lnk:
+                    os.startfile(str(lnk))
+                    self.speaker.say(f"Opening {lnk.stem}.")
+                    log.info("Executed: %s -> %s", action, lnk)
+                    return
+            found = find_file(target, include_c=False)
+            if found:
+                os.startfile(str(found))
+                self.speaker.say(f"Opening {found.name}.")
+                log.info("Executed: %s -> %s", action, found)
+                return
+            # Not found outside C:. C: needs Mohammed's spoken permission.
+            self.pending_confirm = ("c_search", target)
+            self.speaker.say("I did not find that outside Local Disk C. "
+                             "Say Draiks, access for sure, and I will search C drive.")
+        elif kind == "close_generic":
+            target = action["target"].replace(" ", "")
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 f"Get-Process | Where-Object {{ $_.ProcessName -match '{target}' }} | "
+                 "ForEach-Object { $_.CloseMainWindow() | Out-Null }"],
+                capture_output=True, timeout=15)
+            self.speaker.say(f"Closing {action['target']}.")
+        elif kind == "confirm_access":
+            self.speaker.say("Nothing is waiting for C drive access.")
         elif kind == "close_app":
             app = action["app"]
             if app in APP_PROC:
                 _close_process(APP_PROC[app])
                 self.speaker.say(f"Closing {APP_SPOKEN[app]}.")
             else:
-                self.speaker.say("I will leave Arthur chat open, bro.")
+                self.speaker.say("I will leave Arthur chat open.")
         elif kind == "volume":
             vk = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}[action["value"]]
             for _ in range(4 if action["value"] != "mute" else 1):
@@ -350,9 +502,9 @@ class Draiks:
             self.speaker.say("Pausing. Say Draiks, resume, when you need me.")
         elif kind == "resume":
             self.paused = False
-            self.speaker.say("I am listening, bro.")
+            self.speaker.say("I am listening.")
         elif kind == "greet":
-            self.speaker.say("Yo bro, Draiks here. What do you need?")
+            self.speaker.say("Draiks here. What do you need?")
         elif kind == "identity":
             self.speaker.say("I am Draiks, your voice assistant. Only your voice runs me.")
         elif kind in ("lock", "sleep_pc"):
@@ -363,7 +515,7 @@ class Draiks:
             with open(DATA / "requests_for_arthur.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"at": datetime.datetime.now().isoformat(),
                                     "request": raw_text}) + "\n")
-            self.speaker.say("Logged that for Arthur, bro. He will pick it up.")
+            self.speaker.say("Logged that for Arthur. He will pick it up.")
         log.info("Executed: %s", action)
 
     pending_confirm = None
@@ -390,13 +542,26 @@ class Draiks:
             return False
         log.info("Wake accepted (%s, STT %dms). Heard: %r", "session cached" if score < 0 else f"score {score:.3f}", stt_ms, text)
         if self.pending_confirm:
+            pending, self.pending_confirm = self.pending_confirm, None
+            if isinstance(pending, tuple) and pending[0] == "c_search":
+                if "access for sure" in cmd:
+                    found = find_file(pending[1], include_c=True)
+                    if found:
+                        os.startfile(str(found))
+                        self.speaker.say(f"Access granted. Opening {found.name}.")
+                        log.info("C: access granted by voice; opened %s", found)
+                    else:
+                        self.speaker.say("Access granted, but I still could not find it on C drive.")
+                else:
+                    self.speaker.say("C drive access cancelled.")
+                return False
+            kind = pending
             if "yes" in cmd or "confirm" in cmd:
-                kind, self.pending_confirm = self.pending_confirm, None
                 if kind == "lock":
-                    self.speaker.say("Locking the PC, bro.")
+                    self.speaker.say("Locking the PC.")
                     ctypes.windll.user32.LockWorkStation()
                 else:
-                    self.speaker.say("Sleeping the PC, bro.")
+                    self.speaker.say("Sleeping the PC.")
                     subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
                 return False
             self.pending_confirm = None
@@ -404,7 +569,7 @@ class Draiks:
             log.info("Paused; ignoring command.")
             return False
         if cmd == "":
-            self.speaker.say("Yes bro?")
+            self.speaker.say("Yes?")
             return True  # capture next utterance as the command
         self.execute(parse_command(cmd), cmd)
         return False
@@ -472,7 +637,7 @@ def enroll(auto=False):
     (DATA / "voiceprint.json").write_text(json.dumps(store, indent=2), encoding="utf-8")
     print(f"\nVoiceprint saved. Self-similarity min {min(sims):.3f} mean {np.mean(sims):.3f}")
     print(f"Verification threshold set to {threshold:.3f}")
-    speaker.say("Enrollment complete, bro. Draiks now listens only to you.")
+    speaker.say("Enrollment complete. Draiks now listens only to you.")
     time.sleep(3)
 
 

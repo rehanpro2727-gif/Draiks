@@ -48,7 +48,7 @@ def parse_command(cmd: str) -> dict:
         return {"action": "none"}
     if re.search(r"\b(stop listening|pause|go to sleep|standby|be quiet)\b", c):
         return {"action": "pause"}
-    if re.search(r"\b(resume|start listening|wake up|listen again)\b", c):
+    if re.match(r"(resume|start listening|wake up|listen again)\b", c):
         return {"action": "resume"}
     if re.search(r"\b(lock)\b.*\b(pc|computer|screen|windows)?\b", c) and "lock" in c:
         return {"action": "lock", "confirm": True}
@@ -65,20 +65,31 @@ def parse_command(cmd: str) -> dict:
         return {"action": "time"}
     if re.search(r"\bwhat.*\b(date|day)\b|\btoday'?s date\b", c):
         return {"action": "date"}
+    if "spotify" in c and re.search(r"\b(play|please|something|music|song|songs|track)\b", c) \
+            and not re.search(r"\b(close|quit|exit|kill|stop)\b", c):
+        return {"action": "play_spotify"}
+    if re.search(r"\bplay\b.*\b(music|something|song|songs)\b", c):
+        return {"action": "play_spotify"}
+    if "access for sure" in c:
+        return {"action": "confirm_access"}
     m = re.search(r"\b(open|launch|start|play)\b\s+(.+)", c)
     if m:
         target = m.group(2).strip()
+        target = re.sub(r"\b(please|for me|the app|app)\b", "", target).strip()
+        file_m = re.match(r"(?:the\s+)?(file|folder|document)\s+(?:named\s+|called\s+)?(.+)", target)
+        if file_m:
+            return {"action": "open_file", "query": file_m.group(2).strip()}
         for alias, app in APP_ALIASES.items():
             if alias in target:
                 return {"action": "open_app", "app": app}
-        return {"action": "handoff", "text": c}
+        return {"action": "open_generic", "target": target}
     m = re.search(r"\b(close|quit|exit|kill)\b\s+(.+)", c)
     if m:
         target = m.group(2).strip()
         for alias, app in APP_ALIASES.items():
             if alias in target:
                 return {"action": "close_app", "app": app}
-        return {"action": "handoff", "text": c}
+        return {"action": "close_generic", "target": target}
     if re.search(r"\b(hello|hi|hey)\b", c):
         return {"action": "greet"}
     if re.search(r"\b(who are you|your name)\b", c):

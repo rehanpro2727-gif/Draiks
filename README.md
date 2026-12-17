@@ -65,3 +65,12 @@ single-instance via named mutex. ArthurSuitUp and Ctrl+Alt+A are untouched.
   are simple and fuzzy-matched. Upgrade path: `base.en`.
 - Voiceprint accuracy needs a real-world check with another person's
   voice after enrollment; threshold may need tuning in `voiceprint.json`.
+
+
+## Access rules (Mohammed, 2026-12-17)
+
+Draiks has full desktop control: open/close any installed desktop app by
+spoken name (Start Menu fuzzy match), open files/folders on any drive
+**except Local Disk C**. C: is forbidden by default; Draiks searches/opens
+C: only after Mohammed says **"Draiks, access for sure"** for that request.
+Voice is verified once per hour (session trust), then commands are instant.
