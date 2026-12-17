@@ -74,3 +74,9 @@ spoken name (Start Menu fuzzy match), open files/folders on any drive
 **except Local Disk C**. C: is forbidden by default; Draiks searches/opens
 C: only after Mohammed says **"Draiks, access for sure"** for that request.
 Voice is verified once per hour (session trust), then commands are instant.
+
+## Watchdog (updated 2026-12-18)
+- Heartbeat every 15s from mic loop (`data\heartbeat.json`); pause auto-clears after 30 min.
+- Scheduled task `DraiksWatchdog` runs every **20 minutes** via `watchdog-hidden.vbs` (fully hidden, no PowerShell pop-up).
+- Restarts Draiks if process missing, heartbeat stale >5 min, or paused >30 min.
+- Wake reply is short: "I'm here, partner." / "On command."
