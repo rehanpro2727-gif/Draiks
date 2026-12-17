@@ -31,6 +31,13 @@ APP_NAME_FIXES = {
 }
 
 
+KNOWN_APPS = ["spotify", "brave", "whatsapp", "telegram", "discord", "claude",
+              "chatgpt", "youtube", "gmail", "github", "instagram", "vscode",
+              "cursor", "steam", "word", "excel", "powerpoint", "onenote",
+              "outlook", "teams", "linkedin", "blender", "vlc", "arthur",
+              "settings", "calculator", "notepad", "terminal", "grok"]
+
+
 def fix_app_name(target: str) -> str:
     target = target.strip()
     if target in APP_NAME_FIXES:
@@ -38,7 +45,34 @@ def fix_app_name(target: str) -> str:
     for wrong, right in APP_NAME_FIXES.items():
         if wrong in target and len(wrong) > 4:
             return right
-    return target
+    # Fuzzy relate: "spotfy", "whatsap", "discard" -> closest known app
+    close = difflib.get_close_matches(target, KNOWN_APPS, n=1, cutoff=0.72)
+    return close[0] if close else target
+
+
+# Mohammed's common words as Whisper mishears them -> intended word
+WORD_FIXES = {
+    "massage": "message", "mesage": "message", "opan": "open",
+    "clothes": "close", "cloze": "close", "volum": "volume",
+    "author": "arthur", "darshid": "tharsith", "tharshith": "tharsith",
+    "fee": "feee", "resonence": "resonance", "watsapp": "whatsapp",
+    "whatsap": "whatsapp", "discard": "discord", "spotfy": "spotify",
+    "utube": "youtube", "you tube": "youtube", "g mail": "gmail",
+    "git hub": "github", "access for sure": "access for sure",
+    "discod": "discord", "telegrm": "telegram", "bravee": "brave",
+    "youtub": "youtube", "gamil": "gmail", "githb": "github",
+    "impedence": "impedance", "capaciter": "capacitor",
+    "inducter": "inductor", "transister": "transistor",
+    "op amp": "opamp", "flip flop": "flip-flop", "tiristor": "thyristor",
+    "smash buddy": "smash buddy", "delete for sure": "delete for sure",
+    "bro code": "bro code", "say less": "say less",
+}
+
+
+def fix_words(c: str) -> str:
+    for wrong, right in WORD_FIXES.items():
+        c = re.sub(rf"\b{re.escape(wrong)}\b", right, c)
+    return c
 
 
 CONTACT_FIXES = {"darshid": "Tharsith", "tharsith": "Tharsith",
@@ -72,7 +106,7 @@ def extract_command(text: str):
 
 def parse_command(cmd: str) -> dict:
     """Map a command string to an action dict. Unknown -> {'action': 'handoff'}."""
-    c = normalise(cmd)
+    c = fix_words(normalise(cmd))
     if not c:
         return {"action": "none"}
     if re.search(r"\b(stop listening|pause|go to sleep|standby|be quiet)\b", c):
@@ -112,6 +146,22 @@ def parse_command(cmd: str) -> dict:
     if m:
         return {"action": "send_message", "name": fix_contact(m.group(2)),
                 "app": m.group(3), "text": m.group(1).strip()}
+    # Message Arthur himself: "ask Arthur is anything pending" / "send a message to author stating ..."
+    m = re.match(r"(?:ask|tell|message)\s+(?:arthur|author)\s+(?:that\s+|saying\s+)?(.+)", c)
+    if m:
+        return {"action": "dictate", "app": "arthur", "text": m.group(1).strip(), "send": True}
+    m = re.match(r"send a message to\s+(?:arthur|author)\s+(?:stating|saying|that)\s+(.+)", c)
+    if m:
+        return {"action": "dictate", "app": "arthur", "text": m.group(1).strip(), "send": True}
+    m = re.match(r"(?:type|write|dictate)\s+(.+?)\s+(?:in|into|on)\s+(?:arthur|author)(?: chat)?(\s+and send)?$", c)
+    if m:
+        return {"action": "dictate", "app": "arthur", "text": m.group(1).strip(),
+                "send": bool(m.group(2))}
+    # "message tharsith on whatsapp hi bro" (no "saying")
+    m = re.match(r"(?:message|text)\s+(\S+)\s+(?:on|in|via)\s+(whatsapp|discord)\s+(.+)", c)
+    if m:
+        return {"action": "send_message", "name": fix_contact(m.group(1)),
+                "app": m.group(2), "text": m.group(3).strip()}
     # Dictation into AI chat boxes: "type hello in Claude and send" / "ask ChatGPT ..."
     m = re.match(r"(?:type|write|dictate)\s+(.+?)\s+(?:in|into|on)\s+(claude|chatgpt|cloud|chagipity)(\s+and send)?$", c)
     if m:
@@ -121,6 +171,13 @@ def parse_command(cmd: str) -> dict:
     if m:
         return {"action": "dictate", "app": fix_app_name(m.group(1)),
                 "text": m.group(2).strip(), "send": True}
+    # Websites in Brave: "open YouTube", "go to github.com", "search lofi on YouTube"
+    m = re.match(r"search\s+(?:for\s+)?(.+?)\s+on\s+(youtube|google|gmail|github)$", c)
+    if m:
+        return {"action": "web_search", "site": m.group(2), "query": m.group(1).strip()}
+    m = re.match(r"(?:open|go to|visit)\s+(?:website\s+)?([a-z0-9-]+)[\s.](com|in|org|net|io|ai|co)$", c)
+    if m:
+        return {"action": "open_site", "url": f"https://{m.group(1)}.{m.group(2)}"}
     if "access for sure" in c:
         return {"action": "confirm_access"}
     m = re.search(r"\b(open|launch|start|play)\b\s+(.+)", c)

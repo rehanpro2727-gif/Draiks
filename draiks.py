@@ -50,11 +50,12 @@ ENROLL_SENTENCES = [
 
 DEFAULT_CONFIG = {
     "wake_name": "Draiks",
-    "whisper_model": "tiny.en",
+    "whisper_model": "base.en",
     "verify_threshold": 0.78,
     "tts_rate": 178,
-    "tts_voice": "en-GB-RyanNeural",
-    "tts_pitch": "-4Hz",
+    "tts_voice": "en-US-GuyNeural",
+    "tts_pitch": "+2Hz",
+    "tts_rate_percent": "+6%",
     "verify_session_seconds": 3600,
     "mic_device": None,
 }
@@ -89,10 +90,11 @@ log = setup_logging()
 class Speaker:
     """Neural voice via edge-tts (natural, Jarvis-like), SAPI fallback offline."""
 
-    def __init__(self, rate=178, voice="en-GB-RyanNeural", pitch="-4Hz"):
+    def __init__(self, rate=178, voice="en-US-GuyNeural", pitch="+2Hz", rate_percent="+6%"):
         self.rate = rate
         self.voice = voice
         self.pitch = pitch
+        self.rate_percent = rate_percent
         self.lock = threading.Lock()
         self.gen_lock = threading.Lock()
 
@@ -105,7 +107,7 @@ class Speaker:
 
     def _cache_path(self, text):
         import hashlib
-        key = hashlib.sha1(f"{self.voice}|{self.pitch}|{text}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"{self.voice}|{self.pitch}|{self.rate_percent}|{text}".encode()).hexdigest()[:16]
         cache_dir = DATA / "tts_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         return cache_dir / f"{key}.mp3"
@@ -117,7 +119,7 @@ class Speaker:
             if out.exists():
                 return
             tmp = out.with_suffix(".tmp.mp3")
-            communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch)
+            communicate = edge_tts.Communicate(text, self.voice, pitch=self.pitch, rate=self.rate_percent)
             asyncio.run(communicate.save(str(tmp)))
             tmp.replace(out)
 
@@ -218,7 +220,7 @@ class Listener:
 
 # ---------------- STT ----------------
 class Transcriber:
-    def __init__(self, model_name="tiny.en"):
+    def __init__(self, model_name="base.en"):
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
         try:  # prefer fully-offline load from local cache
@@ -233,7 +235,7 @@ class Transcriber:
         segments, _ = self.model.transcribe(
             audio, language="en", beam_size=1, vad_filter=False, without_timestamps=True,
             condition_on_previous_text=False,
-            initial_prompt="Draiks, open Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, close Claude, access for sure, volume up, what is the time.")
+            initial_prompt="Draiks, Mohammed, Tharsith, Gay, Arthur, Author, bro, say less, open Spotify, play something good, close Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, open Brave, open VS Code, message Tharsith on WhatsApp saying, message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, access for sure, delete for sure, time to smash buddy, volume up, volume down, what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, opamp, flip-flop, thyristor, study, revision, timetable, wake me up, remind me.")
         return " ".join(s.text for s in segments).strip()
 
 
@@ -301,6 +303,25 @@ APPS_FOLDER = {
     "teams": "MSTeams_8wekyb3d8bbwe!MSTeams",
     "microsoft teams": "MSTeams_8wekyb3d8bbwe!MSTeams",
     "outlook": "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
+}
+SITES = {
+    "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com",
+    "github": "https://github.com", "google": "https://www.google.com",
+    "instagram": "https://www.instagram.com", "reddit": "https://www.reddit.com",
+    "twitter": "https://x.com", "x": "https://x.com",
+    "linkedin web": "https://www.linkedin.com", "grok": "https://grok.com",
+    "chatgpt web": "https://chatgpt.com", "claude web": "https://claude.ai",
+    "spotify web": "https://open.spotify.com", "whatsapp web": "https://web.whatsapp.com",
+    "discord web": "https://discord.com/app", "drive": "https://drive.google.com",
+    "google drive": "https://drive.google.com", "maps": "https://maps.google.com",
+    "google maps": "https://maps.google.com", "amazon": "https://www.amazon.in",
+    "flipkart": "https://www.flipkart.com", "netflix": "https://www.netflix.com",
+}
+SEARCH_URLS = {
+    "youtube": "https://www.youtube.com/results?search_query={q}",
+    "google": "https://www.google.com/search?q={q}",
+    "gmail": "https://mail.google.com/mail/u/0/#search/{q}",
+    "github": "https://github.com/search?q={q}",
 }
 URI_APPS = {
     "settings": "ms-settings:", "file explorer": "explorer.exe",
@@ -419,27 +440,58 @@ def _open_store_app(app):
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-GB-RyanNeural"), cfg.get("tts_pitch", "-4Hz"))
+        self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-GuyNeural"), cfg.get("tts_pitch", "+2Hz"), cfg.get("tts_rate_percent", "+6%"))
         self.listener = Listener(cfg.get("mic_device"))
-        self.stt = Transcriber(cfg.get("whisper_model", "tiny.en"))
+        self.stt = Transcriber(cfg.get("whisper_model", "base.en"))
         self.store = load_voiceprint()
         self.paused = False
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
         self.speaker.prewarm([
-            "Yes?", "Opening Spotify.", "Opening Brave.",
+            "Yo, what's up?", "Opening Spotify.", "Opening Brave.",
             "Opening VS Code.", "Opening Arthur chat.",
             "Closing Spotify.", "Closing Brave.", "Closing VS Code.",
             "Volume up.", "Volume down.", "Volume mute.",
-            "Pausing. Say Draiks, resume, when you need me.",
-            "I am listening.", "Draiks here. What do you need?",
-            "I am Draiks, your voice assistant. Only your voice runs me.",
+            "Paused. Just say Draiks, resume, when you need me.",
+            "I'm listening, go on.", "Yo, Draiks here. What you need?",
+            "I'm Draiks, your voice assistant. I only listen to you.",
             "Say Draiks, yes, to confirm, or ignore me to cancel.",
-            "Logged that for Arthur. He will pick it up.",
+            "Got it, logged that for Arthur. He'll pick it up.",
             "Locking the PC.", "Sleeping the PC.",
-            "I will leave Arthur chat open.", "Playing something good on Spotify.",
-            "C drive access cancelled.", "Nothing is waiting for C drive access.",
+            "Nah, leaving Arthur chat open.", "Say less, playing something good on Spotify.",
+            "Alright, C drive stays locked.", "Nothing's waiting on C drive access.",
         ])
+
+    def report_to_arthur(self, kind, detail):
+        """Escalate to Arthur only when Draiks cannot fix it himself."""
+        try:
+            DATA.mkdir(parents=True, exist_ok=True)
+            with open(DATA / "requests_for_arthur.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"at": datetime.datetime.now().isoformat(),
+                                    "type": kind, "request": detail}) + "\n")
+        except Exception:
+            pass
+
+    def self_heal(self, where, exc):
+        """Fix common failures himself; escalate to Arthur if it keeps failing."""
+        self.error_count = getattr(self, "error_count", 0) + 1
+        log.warning("Self-heal #%d at %s: %s", self.error_count, where, exc)
+        try:
+            if where == "stt":
+                self.stt = Transcriber(self.cfg.get("whisper_model", "base.en"))
+                log.info("Self-heal: STT model reloaded.")
+            elif where == "mic":
+                self.listener = Listener(self.cfg.get("mic_device"))
+                log.info("Self-heal: mic listener rebuilt.")
+            elif where == "tts":
+                self.speaker.gen_lock = threading.Lock()
+                log.info("Self-heal: TTS locks reset.")
+        except Exception as heal_exc:
+            log.warning("Self-heal failed: %s", heal_exc)
+        if self.error_count >= 5:
+            self.report_to_arthur("error", f"Draiks self-heal failing at {where}: {exc}")
+            self.error_count = 0
+            self.speaker.say("Hit a snag I can't fix myself. Logged it for Arthur.")
 
     def verify_session(self, audio):
         """Verify voice once; then trust the session for verify_session_seconds."""
@@ -466,7 +518,7 @@ class Draiks:
             path, args = APPS["spotify"]
             if Path(path).exists():
                 _launch(path, args)
-                self.speaker.say("Playing something good on Spotify.")
+                self.speaker.say("Say less, playing something good on Spotify.")
                 def _press_play():
                     time.sleep(3.0)  # let Spotify load before play key
                     _volume_key(0xB3)  # VK_MEDIA_PLAY_PAUSE
@@ -475,6 +527,12 @@ class Draiks:
                 self.speaker.say("I could not find Spotify installed.")
         elif kind in ("open_generic", "open_file"):
             target = action.get("target") or action.get("query", "")
+            if kind == "open_generic" and target in SITES:
+                brave = APPS["arthur"][0]
+                _launch(brave, [SITES[target]])
+                self.speaker.say(f"Opening {target} in Brave, one sec.")
+                log.info("Executed: %s -> %s", action, SITES[target])
+                return
             if kind == "open_generic" and target in APPS_FOLDER:
                 subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{APPS_FOLDER[target]}"])
                 self.speaker.say(f"Opening {target}.")
@@ -525,44 +583,50 @@ class Draiks:
                     _open_store_app(app)
                     time.sleep(3.0)
                     if app == "discord":
+                        _key(0x1B)
+                        time.sleep(0.3)
                         _hotkey(0x4B)  # Ctrl+K quick switcher
-                        time.sleep(0.8)
-                        _paste(name)
                         time.sleep(1.0)
-                        _key(0x0D)  # Enter: open chat
-                        time.sleep(1.0)
-                    else:  # whatsapp: Ctrl+F search chats
-                        _key(0x1B)  # Esc, clear any state
-                        time.sleep(0.3)
-                        _hotkey(0x46)  # Ctrl+F
-                        time.sleep(0.8)
                         _paste(name)
+                        time.sleep(1.5)
+                        _key(0x0D)  # Enter: open top result chat
                         time.sleep(1.2)
-                        _key(0x28)  # Down to first result
-                        time.sleep(0.3)
-                        _key(0x0D)  # Enter: open chat
+                    else:  # whatsapp: Ctrl+F search chats, open top result
+                        _key(0x1B)  # Esc, clear any state
+                        time.sleep(0.4)
+                        _hotkey(0x46)  # Ctrl+F
                         time.sleep(1.0)
+                        _paste(name)
+                        time.sleep(1.8)
+                        _key(0x28)  # Down to first result
+                        time.sleep(0.4)
+                        _key(0x0D)  # Enter: open chat
+                        time.sleep(1.2)
                     _paste(msg)
                     time.sleep(0.3)
                     _key(0x0D)  # Enter: send
-                    self.speaker.say(f"Message sent to {name} on {app}.")
+                    self.speaker.say(f"Done, message sent to {name} on {app}.")
                     log.info("Sent message to %s on %s: %r", name, app, msg)
                 except Exception as e:
                     log.warning("send_message failed: %s", e)
                     self.speaker.say(f"I could not send that on {app}.")
             threading.Thread(target=_send, daemon=True).start()
-            self.speaker.say(f"Sending to {name} on {app}.")
+            self.speaker.say(f"On it, sending to {name} on {app}.")
         elif kind == "dictate":
             app, msg, send = action["app"], action["text"], action.get("send")
             def _dictate():
                 try:
-                    _open_store_app(app)
+                    if app == "arthur":
+                        path, args = APPS["arthur"]
+                        _launch(path, args)
+                    else:
+                        _open_store_app(app)
                     time.sleep(3.0)
                     _paste(msg)
                     if send:
                         time.sleep(0.3)
                         _key(0x0D)
-                        self.speaker.say(f"Sent to {app}.")
+                        self.speaker.say("Done, sent that to Arthur." if app == "arthur" else f"Sent to {app}.")
                     else:
                         self.speaker.say(f"Typed in {app}.")
                     log.info("Dictated into %s (send=%s): %r", app, send, msg)
@@ -570,15 +634,23 @@ class Draiks:
                     log.warning("dictate failed: %s", e)
                     self.speaker.say(f"I could not type in {app}.")
             threading.Thread(target=_dictate, daemon=True).start()
+        elif kind == "open_site":
+            _launch(APPS["arthur"][0], [action["url"]])
+            self.speaker.say("Opening that site in Brave.")
+        elif kind == "web_search":
+            import urllib.parse
+            url = SEARCH_URLS[action["site"]].format(q=urllib.parse.quote_plus(action["query"]))
+            _launch(APPS["arthur"][0], [url])
+            self.speaker.say(f"Searching {action['query']} on {action['site']}.")
         elif kind == "confirm_access":
-            self.speaker.say("Nothing is waiting for C drive access.")
+            self.speaker.say("Nothing's waiting on C drive access.")
         elif kind == "close_app":
             app = action["app"]
             if app in APP_PROC:
                 _close_process(APP_PROC[app])
                 self.speaker.say(f"Closing {APP_SPOKEN[app]}.")
             else:
-                self.speaker.say("I will leave Arthur chat open.")
+                self.speaker.say("Nah, leaving Arthur chat open.")
         elif kind == "volume":
             vk = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}[action["value"]]
             for _ in range(4 if action["value"] != "mute" else 1):
@@ -590,14 +662,14 @@ class Draiks:
             self.speaker.say("Today is " + datetime.datetime.now().strftime("%A, %B %d") + ".")
         elif kind == "pause":
             self.paused = True
-            self.speaker.say("Pausing. Say Draiks, resume, when you need me.")
+            self.speaker.say("Paused. Just say Draiks, resume, when you need me.")
         elif kind == "resume":
             self.paused = False
-            self.speaker.say("I am listening.")
+            self.speaker.say("I'm listening, go on.")
         elif kind == "greet":
-            self.speaker.say("Draiks here. What do you need?")
+            self.speaker.say("Yo, Draiks here. What you need?")
         elif kind == "identity":
-            self.speaker.say("I am Draiks, your voice assistant. Only your voice runs me.")
+            self.speaker.say("I'm Draiks, your voice assistant. I only listen to you.")
         elif kind in ("lock", "sleep_pc"):
             self.speaker.say("Say Draiks, yes, to confirm, or ignore me to cancel.")
             self.pending_confirm = kind
@@ -606,7 +678,7 @@ class Draiks:
             with open(DATA / "requests_for_arthur.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"at": datetime.datetime.now().isoformat(),
                                     "request": raw_text}) + "\n")
-            self.speaker.say("Logged that for Arthur. He will pick it up.")
+            self.speaker.say("Got it, logged that for Arthur. He'll pick it up.")
         log.info("Executed: %s", action)
 
     pending_confirm = None
@@ -614,7 +686,11 @@ class Draiks:
     def handle_utterance(self, audio) -> bool:
         """Returns True if a follow-up command utterance should be captured."""
         t0 = time.time()
-        text = self.stt.transcribe(audio)
+        try:
+            text = self.stt.transcribe(audio)
+        except Exception as e:
+            self.self_heal("stt", e)
+            text = self.stt.transcribe(audio)
         stt_ms = int((time.time() - t0) * 1000)
         cmd = extract_command(text)
         if cmd is None:
@@ -649,7 +725,7 @@ class Draiks:
                     if action["action"] not in ("handoff", "confirm_access", "none"):
                         self.execute(action, cmd)
                     else:
-                        self.speaker.say("C drive access cancelled.")
+                        self.speaker.say("Alright, C drive stays locked.")
                 return False
             kind = pending
             if "yes" in cmd or "confirm" in cmd:
@@ -665,7 +741,7 @@ class Draiks:
             log.info("Paused; ignoring command.")
             return False
         if cmd == "":
-            self.speaker.say("Yes?")
+            self.speaker.say("Yo, what's up?")
             return True  # capture next utterance as the command
         self.execute(parse_command(cmd), cmd)
         return True  # wake window: next 15s need no wake name
@@ -694,8 +770,9 @@ class Draiks:
                         continue
                 if self.handle_utterance(audio):
                     follow_up_until = time.time() + 15
-            except Exception:
-                log.exception("Error handling utterance; continuing to listen.")
+            except Exception as e:
+                log.exception("Error handling utterance; self-healing.")
+                self.self_heal("utterance", e)
 
 
 # ---------------- Enrollment ----------------
@@ -709,7 +786,7 @@ def save_wav(path, audio):
 
 def enroll(auto=False):
     cfg = load_config()
-    speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-GB-RyanNeural"), cfg.get("tts_pitch", "-4Hz"))
+    speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-GuyNeural"), cfg.get("tts_pitch", "+2Hz"), cfg.get("tts_rate_percent", "+6%"))
     listener = Listener(cfg.get("mic_device"))
     out_dir = DATA / "enrollment"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -770,7 +847,7 @@ def self_test(full=False):
     print("Voiceprint enrolled:", bool(store))
     if full:
         cfg = load_config()
-        stt = Transcriber(cfg.get("whisper_model", "tiny.en"))
+        stt = Transcriber(cfg.get("whisper_model", "base.en"))
         # synthetic speech via SAPI -> wav -> whisper
         wav_path = DATA / "selftest_tts.wav"
         DATA.mkdir(parents=True, exist_ok=True)
