@@ -688,7 +688,7 @@ class Draiks:
         self.connectivity = ConnectivityMonitor(cfg, on_transition=self._on_connectivity)
         self.speaker.online = self.connectivity._probe()  # correct TTS mode from boot, even offline
         self.speaker.prewarm([
-            "Well now, partner. What'cha need?", "Draiks here, partner. Say the word.",
+            "I'm here, partner.", "On command.",
             "Opening Spotify.", "Opening Brave.", "Opening VS Code.", "Opening Arthur chat.",
             "Closing Spotify.", "Closing Brave.", "Closing VS Code.",
             "Volume up.", "Volume down.", "Volume mute.",
@@ -1008,7 +1008,7 @@ class Draiks:
             }
             self.speaker.say(random.choice(replies.get(action["topic"], replies["yap"])))
         elif kind == "greet":
-            self.speaker.say("Draiks here, partner. Say the word.")
+            self.speaker.say("I'm here, partner.")
         elif kind == "identity":
             self.speaker.say("Name's Draiks. I ride for you, and only you, partner.")
         elif kind in ("lock", "sleep_pc"):
@@ -1088,7 +1088,7 @@ class Draiks:
             log.info("Paused; ignoring command.")
             return False
         if cmd == "":
-            self.speaker.say("Well now, partner. What'cha need?")
+            self.speaker.say("I'm here, partner.")
             return True  # capture next utterance as the command
         self.execute(parse_command(cmd), cmd)
         return True  # wake window: next 15s need no wake name
