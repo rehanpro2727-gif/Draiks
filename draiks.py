@@ -66,6 +66,8 @@ DEFAULT_CONFIG = {
     "connectivity_check_seconds": 12,
     "connectivity_fail_threshold": 2,
     "force_offline": False,
+    "heartbeat_seconds": 15,
+    "pause_auto_resume_seconds": 1800,
 }
 
 
@@ -304,8 +306,11 @@ class Listener:
         self.device = device
         self.q = queue.Queue()
         self.noise_floor = 0.004
+        self.last_audio_at = 0.0
+        self.on_tick = None  # called from the VAD loop; drives heartbeat
 
     def _callback(self, indata, frames, time_info, status):
+        self.last_audio_at = time.time()
         self.q.put(indata[:, 0].copy())
 
     def utterances(self, timeout=None):
@@ -321,6 +326,11 @@ class Listener:
             while True:
                 if timeout and time.time() - started > timeout:
                     return
+                if self.on_tick:
+                    try:
+                        self.on_tick()
+                    except Exception:
+                        pass
                 try:
                     chunk = self.q.get(timeout=0.5)
                 except queue.Empty:
@@ -668,6 +678,9 @@ class Draiks:
         self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 5)), int(cfg.get("whisper_cpu_threads", 10)))
         self.store = load_voiceprint()
         self.paused = False
+        self.paused_since = 0.0
+        self._last_heartbeat = 0.0
+        self.listener.on_tick = self._tick
         self.last_pending_notice = 0
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
         self.offline_blocked_pending = False  # an online-only command was refused offline
@@ -696,6 +709,37 @@ class Draiks:
             "We're online, partner. Full power.",
             "Back online, partner.",
         ])
+
+    def _tick(self):
+        """Heartbeat + pause auto-resume, driven by the mic VAD loop.
+
+        Heartbeat only refreshes while audio callbacks are actually arriving
+        and the main loop is iterating, so a hung loop or dead mic stream
+        goes stale and the DraiksWatchdog scheduled task restarts Draiks.
+        """
+        now = time.time()
+        if self.paused and self.paused_since and now - self.paused_since >= float(
+                self.cfg.get("pause_auto_resume_seconds", 1800)):
+            self.paused = False
+            self.paused_since = 0.0
+            log.info("Pause auto-resumed after %ds (watchdog policy: active at all times).",
+                     int(self.cfg.get("pause_auto_resume_seconds", 1800)))
+        if now - self._last_heartbeat < float(self.cfg.get("heartbeat_seconds", 15)):
+            return
+        if self.listener.last_audio_at and now - self.listener.last_audio_at > 10:
+            return  # mic stream dead: let heartbeat go stale for watchdog
+        self._last_heartbeat = now
+        try:
+            DATA.mkdir(parents=True, exist_ok=True)
+            tmp = DATA / "heartbeat.tmp"
+            tmp.write_text(json.dumps({
+                "ts": now, "iso": datetime.datetime.now().isoformat(),
+                "pid": os.getpid(), "paused": self.paused,
+                "paused_since": self.paused_since or None,
+            }), encoding="utf-8")
+            tmp.replace(DATA / "heartbeat.json")
+        except Exception:
+            pass
 
     def _on_connectivity(self, transition, initial=False):
         """Auto offline/online: log always, speak only when it matters to Mohammed."""
@@ -925,9 +969,11 @@ class Draiks:
             self.speaker.say("Today is " + datetime.datetime.now().strftime("%A, %B %d") + ".")
         elif kind == "pause":
             self.paused = True
+            self.paused_since = time.time()
             self.speaker.say("Restin' now. Holler Draiks, resume, when you need me.")
         elif kind == "resume":
             self.paused = False
+            self.paused_since = 0.0
             self.speaker.say("I'm listenin', partner. Go on.")
         elif kind == "chat":
             import random
