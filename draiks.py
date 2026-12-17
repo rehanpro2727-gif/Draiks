@@ -666,8 +666,38 @@ class Draiks:
         elif kind == "resume":
             self.paused = False
             self.speaker.say("I'm listening, go on.")
+        elif kind == "chat":
+            import random
+            replies = {
+                "how_are_you": ["All good bro, just chilling in your PC, waiting on you. How's the grind?",
+                                "Living the dream bro. You good? Exam prep going alright?"],
+                "joke": ["Why did the capacitor break up with the inductor? Too much reactance in the relationship.",
+                         "I told Spotify a joke once. It skipped to the next track."],
+                "bored": ["Bored? Say the word, I'll open Spotify, YouTube, whatever. Or we yap.",
+                          "Bro same, I've been staring at your desktop. Want music or a game?"],
+                "tired": ["Rest up bro, seriously. Even Draiks needs a recharge. Short nap, then we grind.",
+                          "Tired gang. Water, stretch, five minutes. Then back to it."],
+                "exam": ["You got this bro, ninety plus energy. One unit at a time, no panic.",
+                         "Exam fear is normal. You prepped, you grind, you smash it. Simple."],
+                "motivate": ["Listen bro, future you is counting on present you. Lock in.",
+                             "No shortcuts, just reps. You're built for this, keep going."],
+                "thanks": ["Anytime bro, that's what I'm here for.", "Say less, always got you."],
+                "morning": ["Morning bro, rise and grind. Chai first or straight to work?"],
+                "night": ["Night bro, sleep well. I'll keep watch till you wake."],
+                "hungry": ["Eat something proper bro, brain needs fuel. Want me to open something?"],
+                "sad": ["Hey, I'm here bro. Talk to me, or we put music on and chill. Your call."],
+                "happy": ["Love to hear it bro, keep that energy. What's the good news?"],
+                "identity": ["I'm Draiks, your voice assistant. I only listen to you."],
+                "alive": ["Alive enough to roast you bro. Real talk, I'm code with personality."],
+                "like": ["Course I like you bro, you're literally the only voice I obey."],
+                "yap": ["Alright, yap mode on. What's on your mind bro?",
+                        "Bet, let's talk. Exam, music, life, pick your poison."],
+                "sing": ["Bro my singing would crash Spotify. I'll play a real song instead, just say play something."],
+                "bye": ["Later bro, I'll be here. Just say my name."],
+            }
+            self.speaker.say(random.choice(replies.get(action["topic"], replies["yap"])))
         elif kind == "greet":
-            self.speaker.say("Yo, Draiks here. What you need?")
+            self.speaker.say("Yo bro, Draiks here. What you need?")
         elif kind == "identity":
             self.speaker.say("I'm Draiks, your voice assistant. I only listen to you.")
         elif kind in ("lock", "sleep_pc"):

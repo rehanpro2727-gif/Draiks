@@ -171,6 +171,23 @@ def parse_command(cmd: str) -> dict:
     if m:
         return {"action": "dictate", "app": fix_app_name(m.group(1)),
                 "text": m.group(2).strip(), "send": True}
+    # Questions / search: mini-Arthur routing
+    m = re.match(r"(?:search|google|look up)\s+(?:for\s+)?(.+)", c)
+    if m and " on " not in c:
+        return {"action": "web_search", "site": "google", "query": m.group(1).strip()}
+    m = re.match(r"ask\s+(google)\s+(.+)", c)
+    if m:
+        return {"action": "web_search", "site": "google", "query": m.group(2).strip()}
+    # General question -> Arthur answers (Draiks is mini-Arthur, Arthur is the brain)
+    if re.match(r"(what|who|when|where|why|how|explain|define|tell me about)\b", c) \
+            and not re.search(r"\b(time|date|day)\b", c):
+        if re.search(r"\b(brief|briefly|short|quick|in short)\b", c):
+            text = c + " Answer briefly and friendly, bro style."
+        elif re.search(r"\b(detail|detailed|deeply|full)\b", c):
+            text = c + " Answer in detail, friendly bro style, with examples."
+        else:
+            text = c + " Answer knowledgeably and friendly, bro style."
+        return {"action": "dictate", "app": "arthur", "text": text, "send": True}
     # Websites in Brave: "open YouTube", "go to github.com", "search lofi on YouTube"
     m = re.match(r"search\s+(?:for\s+)?(.+?)\s+on\s+(youtube|google|gmail|github)$", c)
     if m:
@@ -198,7 +215,31 @@ def parse_command(cmd: str) -> dict:
             if alias in target:
                 return {"action": "close_app", "app": app}
         return {"action": "close_generic", "target": fix_app_name(target)}
-    if re.search(r"\b(hello|hi|hey)\b", c):
+    # Chit-chat / yap mode
+    chat_patterns = [
+        (r"how are you|how is it going|whats up|what is up", "how_are_you"),
+        (r"tell me a joke|make me laugh|joke", "joke"),
+        (r"i am bored|so bored|bored", "bored"),
+        (r"i am tired|so tired|sleepy|exhausted", "tired"),
+        (r"exam|stressed|stress|nervous|scared", "exam"),
+        (r"motivate me|motivation|give up", "motivate"),
+        (r"thank you|thanks", "thanks"),
+        (r"good morning", "morning"),
+        (r"good night", "night"),
+        (r"i am hungry|hungry", "hungry"),
+        (r"i am sad|feeling down|depressed", "sad"),
+        (r"i am happy|feeling good|great day", "happy"),
+        (r"who are you|your name", "identity"),
+        (r"are you alive|are you real|are you human", "alive"),
+        (r"do you like me|love you|best friend", "like"),
+        (r"tell me something|say something|talk to me|chit chat|yap", "yap"),
+        (r"sing|song for me", "sing"),
+        (r"bye|see you|goodbye", "bye"),
+    ]
+    for pattern, topic in chat_patterns:
+        if re.search(rf"\b({pattern})\b", c):
+            return {"action": "chat", "topic": topic}
+    if re.search(r"\b(hello|hi|hey|yo)\b", c):
         return {"action": "greet"}
     if re.search(r"\b(who are you|your name)\b", c):
         return {"action": "identity"}
