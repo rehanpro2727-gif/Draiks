@@ -233,7 +233,7 @@ class Transcriber:
         segments, _ = self.model.transcribe(
             audio, language="en", beam_size=1, vad_filter=False, without_timestamps=True,
             condition_on_previous_text=False,
-            initial_prompt="Draiks, open Spotify, open Brave, volume up, what is the time.")
+            initial_prompt="Draiks, open Spotify, open ChatGPT, open Claude, open WhatsApp, open Telegram, open Discord, close Claude, access for sure, volume up, what is the time.")
         return " ".join(s.text for s in segments).strip()
 
 
@@ -472,7 +472,12 @@ class Draiks:
             self.speaker.say("I did not find that outside Local Disk C. "
                              "Say Draiks, access for sure, and I will search C drive.")
         elif kind == "close_generic":
-            target = action["target"].replace(" ", "")
+            proc_map = {"claude": "Claude", "chatgpt": "ChatGPT|Codex",
+                        "whatsapp": "WhatsApp", "telegram": "Telegram",
+                        "discord": "Discord", "teams": "ms-teams|Teams",
+                        "outlook": "olk|OUTLOOK", "linkedin": "LinkedIn",
+                        "steam": "steam", "cursor": "Cursor", "word": "WINWORD"}
+            target = proc_map.get(action["target"], action["target"].replace(" ", ""))
             subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
                  f"Get-Process | Where-Object {{ $_.ProcessName -match '{target}' }} | "
@@ -553,7 +558,12 @@ class Draiks:
                     else:
                         self.speaker.say("Access granted, but I still could not find it on C drive.")
                 else:
-                    self.speaker.say("C drive access cancelled.")
+                    # Fresh command instead of confirmation: run it, don't hijack.
+                    action = parse_command(cmd)
+                    if action["action"] not in ("handoff", "confirm_access", "none"):
+                        self.execute(action, cmd)
+                    else:
+                        self.speaker.say("C drive access cancelled.")
                 return False
             kind = pending
             if "yes" in cmd or "confirm" in cmd:

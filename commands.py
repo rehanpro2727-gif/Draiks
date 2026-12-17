@@ -16,8 +16,29 @@ APP_ALIASES = {
     "visual studio code": "vscode",
     "code": "vscode",
     "arthur": "arthur",
-    "chat": "arthur",
 }
+
+
+# Whisper mishearings -> real app names (from Mohammed's live log 2026-12-17)
+APP_NAME_FIXES = {
+    "chagipity": "chatgpt", "chat gpt": "chatgpt", "chat jpd": "chatgpt",
+    "chat gpd": "chatgpt", "chat gp": "chatgpt", "chat": "chatgpt",
+    "cloud": "claude", "clawed": "claude", "claud": "claude", "close": "claude",
+    "whats app": "whatsapp", "whatsapp": "whatsapp",
+    "spotfy": "spotify", "spotify": "spotify",
+    "tele gram": "telegram", "discord": "discord",
+    "vs code": "vscode", "visual studio code": "vscode",
+}
+
+
+def fix_app_name(target: str) -> str:
+    target = target.strip()
+    if target in APP_NAME_FIXES:
+        return APP_NAME_FIXES[target]
+    for wrong, right in APP_NAME_FIXES.items():
+        if wrong in target and len(wrong) > 4:
+            return right
+    return target
 
 
 def normalise(text: str) -> str:
@@ -82,14 +103,14 @@ def parse_command(cmd: str) -> dict:
         for alias, app in APP_ALIASES.items():
             if alias in target:
                 return {"action": "open_app", "app": app}
-        return {"action": "open_generic", "target": target}
+        return {"action": "open_generic", "target": fix_app_name(target)}
     m = re.search(r"\b(close|quit|exit|kill)\b\s+(.+)", c)
     if m:
         target = m.group(2).strip()
         for alias, app in APP_ALIASES.items():
             if alias in target:
                 return {"action": "close_app", "app": app}
-        return {"action": "close_generic", "target": target}
+        return {"action": "close_generic", "target": fix_app_name(target)}
     if re.search(r"\b(hello|hi|hey)\b", c):
         return {"action": "greet"}
     if re.search(r"\b(who are you|your name)\b", c):
