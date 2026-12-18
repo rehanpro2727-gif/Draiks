@@ -424,12 +424,12 @@ class Transcriber:
         # config still says base.en (download may finish later).
         candidates = [model_name] + [m for m in ("base.en", "tiny.en") if m != model_name]
         if (MODELS / "small.en-local" / "model.bin").exists() and \
-                (MODELS / "small.en-local" / "model.bin").stat().st_size == 276_365_312:
+                (MODELS / "small.en-local" / "model.bin").stat().st_size == 483_545_366:
             candidates = ["small.en"] + [m for m in candidates if m != "small.en"]
         last_exc = None
         for name in candidates:
             local_dir = MODELS / (name + "-local")
-            if (local_dir / "model.bin").exists() and (local_dir / "model.bin").stat().st_size == 276_365_312:
+            if (local_dir / "model.bin").exists() and (local_dir / "model.bin").stat().st_size == 483_545_366:
                 try:
                     self.model = WhisperModel(str(local_dir), device="cpu", compute_type="int8",
                                               cpu_threads=cpu_threads)
@@ -985,6 +985,8 @@ class Draiks:
         elif kind == "chat":
             import random
             replies = {
+                "presence": ["I'm here, partner. Hear you loud and clear.",
+                             "Right here, partner. Ears on you, always."],
                 "how_are_you": ["All good, partner. Just keepin' watch over your PC. How's the grind?",
                                 "Livin' the dream, partner. You good? Exam prep goin' alright?"],
                 "meta_send": ["Easy, partner. I only send Arthur the real questions. Fragments stay with me.",
@@ -1021,6 +1023,32 @@ class Draiks:
         elif kind in ("lock", "sleep_pc"):
             self.speaker.say("Say Draiks, yes, to confirm, or ignore me to cancel.")
             self.pending_confirm = kind
+        elif kind == "media":
+            vk = {"pause": 0xB3, "play": 0xB3, "next": 0xB0, "previous": 0xB1}[action["value"]]
+            _volume_key(vk)
+            self.speaker.say({"pause": "Paused, partner.", "play": "Playin', partner.",
+                              "next": "Next track, partner.", "previous": "Previous track, partner."}[action["value"]])
+        elif kind == "timer":
+            secs = int(action["seconds"])
+            label = f"{secs // 60} minute{'s' if secs >= 120 else ''}" if secs >= 60 else f"{secs} seconds"
+            self.speaker.say(f"Timer set, partner. {label}.")
+            def _timer(secs=secs):
+                time.sleep(secs)
+                try:
+                    import winsound
+                    for _ in range(3):
+                        winsound.Beep(1046, 400); time.sleep(0.2)
+                except Exception:
+                    pass
+                self.speaker.say("Time's up, partner.")
+            threading.Thread(target=_timer, daemon=True).start()
+        elif kind == "close_tab":
+            if action.get("scope") == "all":
+                self.speaker.say("All tabs, partner? Say Draiks, yes, to confirm, or ignore me to cancel.")
+                self.pending_confirm = "close_all_tabs"
+            else:
+                _hotkey(0x57)  # Ctrl+W: close current tab only, never the app
+                self.speaker.say("Tab closed, partner.")
         elif kind == "handoff":
             DATA.mkdir(parents=True, exist_ok=True)
             offline = not self.connectivity.is_online()
@@ -1083,6 +1111,11 @@ class Draiks:
                 return False
             kind = pending
             if "yes" in cmd or "confirm" in cmd:
+                if kind == "close_all_tabs":
+                    for _ in range(20):
+                        _hotkey(0x57); time.sleep(0.25)
+                    self.speaker.say("Tabs closed, partner.")
+                    return False
                 if kind == "lock":
                     self.speaker.say("Locking the PC.")
                     ctypes.windll.user32.LockWorkStation()
