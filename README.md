@@ -1,7 +1,7 @@
-# Coco — Mohammed's voice assistant (v1)
+# Coco — Rehan's voice assistant (v1)
 
 Jarvis-style, always-on PC voice assistant. Wake name: **"Coco"**.
-Only Mohammed's enrolled voice can run commands; other voices are ignored.
+Only Rehan's enrolled voice can run commands; other voices are ignored.
 
 ## Where things live
 - PC: `%LOCALAPPDATA%\Coco\` (source, `.venv`, `config.json`, `data\`, `logs\`, `models\`)
@@ -21,7 +21,7 @@ Privacy/security:
 - Non-wake speech is discarded; its transcript is never logged.
 - Before enrollment, Coco runs in **enrollment-pending mode**: it hears
   the wake name but executes NOTHING.
-- A voice that doesn't match Mohammed's voiceprint is ignored silently.
+- A voice that doesn't match Rehan's voiceprint is ignored silently.
 - The voiceprint is a pragmatic v1 (same room/mic discrimination), not
   security-grade biometrics. Don't rely on it for sensitive actions;
   lock/sleep additionally need a spoken "Coco, yes" confirmation.
@@ -42,7 +42,7 @@ still verified on the follow-up).
 
 ## Run / enroll / test
 ```powershell
-# Enroll Mohammed's voice (10 sentences, spoken prompts):
+# Enroll Rehan's voice (10 sentences, spoken prompts):
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Coco\enroll-coco.ps1"
 
 # Start / stop:
@@ -67,12 +67,12 @@ single-instance via named mutex. ArthurSuitUp and Ctrl+Alt+A are untouched.
   voice after enrollment; threshold may need tuning in `voiceprint.json`.
 
 
-## Access rules (Mohammed, 2026-12-17)
+## Access rules (Rehan, 2026-12-17)
 
 Coco has full desktop control: open/close any installed desktop app by
 spoken name (Start Menu fuzzy match), open files/folders on any drive
 **except Local Disk C**. C: is forbidden by default; Coco searches/opens
-C: only after Mohammed says **"Coco, access for sure"** for that request.
+C: only after Rehan says **"Coco, access for sure"** for that request.
 Voice is verified once per hour (session trust), then commands are instant.
 
 ## Watchdog (updated 2026-12-18)

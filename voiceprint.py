@@ -2,7 +2,7 @@
 
 Log-mel filterbank statistics (mean/std/delta-mean) with per-utterance CMVN.
 No heavy ML dependency: numpy only. This is a pragmatic v1 voiceprint —
-good at telling Mohammed apart from other voices in the same room/mic,
+good at telling Rehan apart from other voices in the same room/mic,
 NOT security-grade biometrics. Threshold is calibrated at enrollment.
 """
 import numpy as np

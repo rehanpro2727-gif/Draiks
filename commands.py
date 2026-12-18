@@ -18,7 +18,7 @@ APP_ALIASES = {
 }
 
 
-# Whisper mishearings -> real app names (from Mohammed's live log 2026-12-17)
+# Whisper mishearings -> real app names (from Rehan's live log 2026-12-17)
 APP_NAME_FIXES = {
     "chagipity": "chatgpt", "chat gpt": "chatgpt", "chat jpd": "chatgpt",
     "chat gpd": "chatgpt", "chat gp": "chatgpt", "chat": "chatgpt",
@@ -49,7 +49,7 @@ def fix_app_name(target: str) -> str:
     return close[0] if close else target
 
 
-# Mohammed's common words as Whisper mishears them -> intended word
+# Rehan's common words as Whisper mishears them -> intended word
 WORD_FIXES = {
     "massage": "message", "mesage": "message", "opan": "open",
     "clothes": "close", "cloze": "close", "volum": "volume",
@@ -68,7 +68,7 @@ WORD_FIXES = {
     "bro code": "bro code", "say less": "say less",
     "off line": "offline", "on line": "online", "off-line": "offline",
     "refine his tears": "refine his ears", "refine tears": "refine ears",
-    "rithoo": "rithu", "rehaan": "rehan", "mohamed": "mohammed",
+    "rithoo": "rithu", "rehaan": "rehan", "mohamed": "rehan", 
     "cue": "queue", "play list": "playlist", "spotfy": "spotify",
     "shuffel": "shuffle", "lyriks": "lyrics", "pod cast": "podcast",
     "whats app": "whatsapp", "whatsappp": "whatsapp", "archieve": "archive",
