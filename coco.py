@@ -52,28 +52,28 @@ ENROLL_SENTENCES = [
 DEFAULT_CONFIG = {
     "wake_name": "Coco",
     "whisper_model": "small.en",
-    "verify_threshold": 0.55,
+    "verify_threshold": 0.50,
     "whisper_beam_size": 1,
     "whisper_cpu_threads": 8,
     "whisper_device": "cpu",  # "cuda" for GPU (RTX 3050), auto CPU fallback
     "whisper_compute_type": "int8",  # cuda: float16 / int8_float16
     "whisper_fallback_cpu": True,
-    "wake_window_chat_voice_floor": 0.42,
-    "wake_window_command_voice_floor": 0.32,
-    "tts_rate": 178,
+    "wake_window_chat_voice_floor": 0.36,
+    "wake_window_command_voice_floor": 0.27,
+    "tts_rate": 195,
     "tts_voice": "en-US-ChristopherNeural",
     "tts_pitch": "-10Hz",
-    "tts_rate_percent": "-8%",
+    "tts_rate_percent": "+5%",
     "verify_session_seconds": 3600,
     "mic_device": None,
     "mic_device_name": "Microphone Array",  # pinned physical mic; never Stereo Mix/loopback
     "system_audio_guard": True,
     "output_active_peak": 0.02,
-    "vad_output_threshold_multiplier": 2.2,
-    "vad_output_threshold_cap": 0.035,
-    "playback_voice_threshold": 0.62,
-    "wake_window_playback_chat_floor": 0.62,
-    "wake_window_playback_command_floor": 0.58,
+    "vad_output_threshold_multiplier": 1.7,
+    "vad_output_threshold_cap": 0.025,
+    "playback_voice_threshold": 0.57,
+    "wake_window_playback_chat_floor": 0.55,
+    "wake_window_playback_command_floor": 0.50,
     "tts_mic_suppress_tail_seconds": 0.4,
     "connectivity_check_seconds": 12,
     "connectivity_fail_threshold": 2,
@@ -112,7 +112,7 @@ log = setup_logging()
 class Speaker:
     """Neural voice via edge-tts (natural, Jarvis-like), SAPI fallback offline."""
 
-    def __init__(self, rate=178, voice="en-US-ChristopherNeural", pitch="-10Hz", rate_percent="-8%"):
+    def __init__(self, rate=195, voice="en-US-ChristopherNeural", pitch="-10Hz", rate_percent="+5%"):
         self.rate = rate
         self.voice = voice
         self.pitch = pitch
@@ -543,14 +543,14 @@ class Listener:
                 output_active = self._poll_output(now)
                 if not speaking:
                     if not output_active:  # playback must not desensitise the VAD
-                        self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped (Wispr-like)
+                        self.noise_floor = min(0.007, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped (Wispr-like)
                     pre_roll.append(chunk)
                     pre_roll = pre_roll[-13:]  # 390 ms pre-roll (speed-tuned)
-                    trigger = max(0.007, self.noise_floor * 2.6)  # sensitive trigger (Wispr-like)
+                    trigger = max(0.0045, self.noise_floor * 2.0)  # highly sensitive to Rehan (2026-12-18)
                     if output_active:
                         # System audio playing: only close-mic voice should trip the VAD.
-                        trigger = min(float(self.cfg.get("vad_output_threshold_cap", 0.035)),
-                                      trigger * float(self.cfg.get("vad_output_threshold_multiplier", 2.2)))
+                        trigger = min(float(self.cfg.get("vad_output_threshold_cap", 0.025)),
+                                      trigger * float(self.cfg.get("vad_output_threshold_multiplier", 1.7)))
                     if rms > trigger:
                         speaking, silence, voiced = True, 0.0, 0.03
                         current = list(pre_roll)
@@ -565,7 +565,7 @@ class Listener:
                         meta["output_peak_max"] = max(meta["output_peak_max"], self.meter.peak())
                     meta["mic_peak_rms"] = max(meta["mic_peak_rms"], rms)
                     self._meta = meta
-                    if rms < max(0.005, self.noise_floor * 1.6):
+                    if rms < max(0.0035, self.noise_floor * 1.4):
                         silence += 0.03
                     else:
                         silence = 0.0
@@ -574,12 +574,12 @@ class Listener:
                     if silence >= float(self.cfg.get("vad_trailing_silence", 0.28)) or dur >= 8:
                         audio = np.concatenate(current)
                         speaking, current = False, []
-                        if dur >= 0.4 and voiced >= 0.18:
+                        if dur >= 0.3 and voiced >= 0.12:
                             # Ambient gate: skip STT for low-energy background
                             # utterances unlikely to be a wake call. Clear
                             # close-mic speech (peak above gate) never skipped.
                             _peak = float(getattr(self, "_meta", {}).get("mic_peak_rms", 0.0))
-                            if _peak < float(self.cfg.get("ambient_gate_peak_rms", 0.016)) and voiced < 0.45:
+                            if _peak < float(self.cfg.get("ambient_gate_peak_rms", 0.008)) and voiced < 0.30:
                                 continue
                             self.last_meta = dict(getattr(self, "_meta",
                                 {"output_active": False, "output_peak_max": 0.0, "mic_peak_rms": 0.0}))
@@ -971,8 +971,12 @@ def _spotify_focus(wait=2.5):
     path, args = APPS["spotify"]
     if not Path(path).exists():
         return False
-    _launch(path, args)
-    time.sleep(wait)
+    # Launching brave.exe with no args opens a NEW TAB in the existing
+    # window (root cause of fullscreen/new-tab bugs): only launch if no
+    # Brave window exists at all.
+    if not _brave_titles():
+        _launch(path, args)
+        time.sleep(wait)
     subprocess.run(["powershell","-NoProfile","-Command",
         "$ws=New-Object -ComObject WScript.Shell; $ws.AppActivate('Spotify') | Out-Null"],
         capture_output=True, timeout=10)
@@ -1536,6 +1540,28 @@ def _yt_wait_watch(timeout=18):
         time.sleep(0.8)
     return None
 
+def _yt_fullscreen_once():
+    """Fullscreen the YouTube player exactly once. Root cause of failure:
+    after Ctrl+L navigation / search, keyboard focus sits in the omnibox or
+    search box, so a bare 'f' types into a field instead of toggling the
+    player. Esc returns focus to the page; then 'f' once. Never 'k'."""
+    _brave_focus(wait=0.6)
+    title = _foreground_title()
+    if "youtube" not in title.lower():
+        # YouTube may be an inactive tab in the same window: cycle to it.
+        for _ in range(15):
+            _combo(CTRL, VK["tab"]); time.sleep(0.45)
+            if "youtube" in _foreground_title().lower():
+                break
+        title = _foreground_title()
+    if "youtube" not in title.lower() or "arthur" in title.lower():
+        log.warning("yt_fullscreen: foreground is %r, not YouTube; skipping f", title)
+        return False
+    _key(VK["esc"]); time.sleep(0.35)
+    _key(_vk_char("f")); time.sleep(0.8)
+    log.info("yt_fullscreen: f sent once, foreground=%r", _foreground_title())
+    return True
+
 def _yt_play_direct(query, index=1, fullscreen=False):
     ids = _yt_video_ids(query, count=max(5, index))
     if not ids:
@@ -1545,8 +1571,8 @@ def _yt_play_direct(query, index=1, fullscreen=False):
     title = _yt_wait_watch()
     log.info("YouTube direct play %s -> %s title=%r", query, vid, title)
     if fullscreen:
-        time.sleep(2.5)  # let player settle; f only, never k
-        _key(_vk_char("f"))
+        time.sleep(2.5)  # let player settle
+        _yt_fullscreen_once()
     return True
 
 def _brave_click(fx, fy):
@@ -1744,7 +1770,7 @@ def execute_browser(self, action):
                 elif op == "yt_volume_down":
                     for _ in range(4): _key(VK["down"]); time.sleep(0.1)
                 elif op in ("yt_mute", "yt_unmute"): _key(_vk_char("m"))
-                elif op == "yt_fullscreen": _key(_vk_char("f"))
+                elif op == "yt_fullscreen": _yt_fullscreen_once()
                 elif op == "yt_theatre": _key(_vk_char("t"))
                 elif op == "yt_miniplayer": _key(_vk_char("i"))
                 elif op in ("yt_captions_on", "yt_captions_off"): _key(_vk_char("c"))
@@ -1795,7 +1821,7 @@ def execute_browser(self, action):
 class Coco:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
+        self.speaker = Speaker(cfg.get("tts_rate", 195), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "+5%"))
         self.speaker.suppress_tail = float(cfg.get("tts_mic_suppress_tail_seconds", 0.4))
         self.listener = self._make_listener()
         self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)), device=cfg.get("whisper_device", "cpu"), compute_type=cfg.get("whisper_compute_type"), fallback_cpu=bool(cfg.get("whisper_fallback_cpu", True)))
@@ -2385,7 +2411,7 @@ def save_wav(path, audio):
 
 def enroll(auto=False):
     cfg = load_config()
-    speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
+    speaker = Speaker(cfg.get("tts_rate", 195), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "+5%"))
     listener = Listener(cfg.get("mic_device"), cfg=cfg)
     listener.suppress_check = lambda: speaker.is_speaking
     out_dir = DATA / "enrollment"
@@ -2431,7 +2457,7 @@ def self_test(full=False):
         ("Coco what", "none"), ("Coco google emf", "none"),
         ("Coco search up", "none"), ("Coco let him sleep", "none"),
         ("Coco do not let him sleep", "none"),
-        ("Coco what is resonance", "dictate"),
+        ("Coco what is resonance in electrical circuits", "dictate"),
         ("Coco how are you", "chat"),
         ("Coco search fee exam questions", "web_search"),
         ("Coco are you online", "connectivity_status"),
@@ -2461,7 +2487,7 @@ def self_test(full=False):
     gate_cases = [("search fee exam questions", True), ("open youtube", True),
                   ("message tharsith on whatsapp saying hi", True),
                   ("archive chat with tharsith", True), ("zoom in whatsapp", False),
-                  ("what is resonance", True), ("open spotify", False),
+                  ("what is resonance in electrical circuits", True), ("open spotify", False),
                   ("open file notes", False), ("volume up", False),
                   ("what is the time", False), ("how are you", False),
                   ("are you offline", False)]

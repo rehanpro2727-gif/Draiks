@@ -49,5 +49,5 @@ for cmd,exp in cases:
 print(f"{len(cases)-len(fails)}/{len(cases)} pass")
 for f in fails: print("FAIL",f)
 # guards: must NOT be spotify
-for cmd in ["pause","close all tabs in brave","message tharsith saying hi","open spotify","close spotify","volume up","what is resonance"]:
+for cmd in ["pause","close all tabs in brave","message tharsith saying hi","open spotify","close spotify","volume up","what is resonance in electrical circuits"]:
     print(cmd,"->",parse_command(cmd))

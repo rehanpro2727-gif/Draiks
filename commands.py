@@ -3,7 +3,7 @@ import difflib
 import re
 
 WAKE_VARIANTS = {
-    "coco", "koco", "cocoa", "koko", "cocco", "coko", "cocoo",
+    "coco", "koco", "cocoa", "koko", "cocco", "coko", "cocoo", "gogo", "coco s",
 }
 
 APP_ALIASES = {
@@ -105,7 +105,7 @@ def normalise(text: str) -> str:
 def _is_wake_token(tok: str) -> bool:
     if tok in WAKE_VARIANTS:
         return True
-    return len(tok) >= 3 and difflib.SequenceMatcher(None, tok, "coco").ratio() >= 0.75
+    return len(tok) >= 3 and difflib.SequenceMatcher(None, tok, "coco").ratio() >= 0.67
 
 
 def extract_command(text: str):
@@ -1043,12 +1043,18 @@ def parse_command(cmd: str) -> dict:
     # General question -> Arthur answers (Coco is mini-Arthur, Arthur is the brain).
     # Real questions only: lone "what"/fragments are ignored, never forwarded.
     words = c.split()
+    # Fragment guard (2026-12-18): "how about it" was forwarded to Arthur.
+    # Real question needs a topic: >=4 meaningful words (explain/define/
+    # tell-me-about need >=3 topic words after the opener).
+    if re.match(r"(how|what) about (it|that|this|them|him|her)$", c):
+        return {"action": "none"}
     is_question = (
-        (re.match(r"(what|who|when|where|why|how)\b", c) and len(words) >= 3
-         and len(meaningful_words(c)) >= 2)
-        or (re.match(r"(explain|define)\b", c) and len(words) >= 2
-            and len(meaningful_words(c)) >= 1)
-        or (re.match(r"tell me about\b", c) and len(words) >= 4))
+        (re.match(r"(what|who|when|where|why|how)\b", c) and len(words) >= 5
+         and len(meaningful_words(c)) >= 4)
+        or (re.match(r"(explain|define)\b", c) and len(words) >= 4
+            and len(meaningful_words(c)) >= 3)
+        or (re.match(r"tell me about\b", c) and len(words) >= 6
+            and len(meaningful_words(c)) >= 4))
     if re.match(r"(what|who|when|where|why|how|explain|define|tell me about)\b", c) and not is_question:
         return {"action": "none"}
     if is_question and not re.search(r"\b(time|date|day)\b", c):

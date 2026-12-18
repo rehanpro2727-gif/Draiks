@@ -155,7 +155,7 @@ guards=[("pause","pause"),("pause spotify","spotify"),("play daily mix 2","spoti
 ("like this song","spotify"),("open queue","spotify"),("close all tabs in brave","browser"),
 ("open whatsapp","open_generic"),("close whatsapp","close_generic"),
 ("message tharsith on discord saying hi","send_message"),
-("volume up","volume"),("mute","volume"),("what is resonance","dictate"),
+("volume up","volume"),("mute","volume"),("what is resonance in electrical circuits","dictate"),
 ("search google for emf notes","web_search"),("set timer 5 minutes","timer"),
 ("open spotify settings","spotify"),("close brave","close_app"),
 ("what is the time","time"),("how are you","chat"),("open instagram in brave","open_generic")]
