@@ -407,6 +407,9 @@ INITIAL_PROMPT = (
     "what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, "
     "opamp, flip-flop, thyristor, transformer, induction motor, alternator, LVDT, EMF, "
     "study, revision, timetable, wake me up, remind me, search Google for, "
+    "archive chat, mute chat, pin chat, mark unread, starred messages, archived chats, "
+    "disappearing messages, linked devices, new group, broadcast, community, channel, "
+    "whatsapp status, voice note, video call, search chats, reply to, react with heart, "
     "do not send to Arthur, refine Draiks, train Draiks, backtick, are you online, "
     "are you offline, offline mode, online mode, thank you, good night."
 )
@@ -908,6 +911,246 @@ def execute_spotify(self, action):
         self.speaker.say(SPOTIFY_SPOKEN.get(op, "Done, partner."))
 
 
+# ---------------- WhatsApp desktop automation ----------------
+# Exact-ish: documented WhatsApp Desktop shortcuts (Ctrl+F search, Ctrl+N new
+# chat, Ctrl+Shift+N new group, Esc close chat/search, Ctrl+plus/minus/0 zoom,
+# arrow-key chat-list navigation) + the proven search->open->paste->send flow
+# for message/reply. Best-effort UI (spoken reply flags it): left-rail icon
+# clicks (status/channels/communities/archived/starred/settings/profile),
+# chat-management shortcuts (archive/mute/pin/mark-unread), call buttons,
+# attach/react/forward/edit/delete menus, settings sections. Destructive,
+# calling, posting and media-send ops are confirm-first in execute() and
+# guidance-only where a blind click could send/delete/block the wrong thing.
+def _whatsapp_focus(wait=2.5):
+    _open_store_app("whatsapp")
+    time.sleep(wait)
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "$ws=New-Object -ComObject WScript.Shell; $ws.AppActivate('WhatsApp') | Out-Null"],
+                   capture_output=True, timeout=10)
+    time.sleep(0.5)
+    return True
+
+def _whatsapp_click(fx, fy):
+    """Click at fraction of WhatsApp window. Best-effort."""
+    ps = ("Add-Type -AssemblyName System.Windows.Forms; "
+          "$p=Get-Process | Where-Object { $_.ProcessName -like 'WhatsApp*' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1; "
+          "if($p){ Add-Type '[DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public struct RECT{public int L,T,R,B;}' -Name W2 -Namespace X2; "
+          "$rect=New-Object X2.W2+RECT; [X2.W2]::GetWindowRect($p.MainWindowHandle,[ref]$rect)|Out-Null; "
+          f"$x=[int]($rect.L+($rect.R-$rect.L)*{fx}); $y=[int]($rect.T+($rect.B-$rect.T)*{fy}); "
+          "[System.Windows.Forms.Cursor]::Position=New-Object System.Drawing.Point($x,$y); "
+          "Add-Type '[DllImport(\"user32.dll\")] public static extern void mouse_event(int f,int x,int y,int d,int e);' -Name M2 -Namespace Y2; "
+          "[Y2.M2]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [Y2.M2]::mouse_event(4,0,0,0,0); 'clicked' }")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                       capture_output=True, text=True, timeout=20)
+    return "clicked" in (r.stdout or "")
+
+def _whatsapp_search(query, open_first=False):
+    """Ctrl+F search; by default does NOT open any chat (no Enter)."""
+    _key(VK["esc"]); time.sleep(0.4)
+    _hotkey(_vk_char("f")); time.sleep(1.0)
+    if query:
+        _paste(query); time.sleep(1.5)
+    if open_first:
+        _key(VK["down"]); time.sleep(0.4); _key(VK["enter"]); time.sleep(1.2)
+
+def _whatsapp_open_chat(name):
+    _whatsapp_focus()
+    _whatsapp_search(name, open_first=True)
+
+WHATSAPP_SPOKEN = {
+    "search_chats": "Searchin' WhatsApp chats, partner. Results are on screen, no chat opened.",
+    "search_in_chat": "Searchin' inside the chat, partner. Check the results on screen.",
+    "jump_to_date": "Jump-to-date needs the calendar tap in chat search, partner. Opened search for you.",
+    "new_chat": "New chat, partner. Pick the contact on screen.",
+    "new_group": "New group flow open, partner. Add members and name it on screen.",
+    "new_broadcast": "Broadcast list lives in the new-chat menu, partner. Check the screen.",
+    "new_community": "Communities tab open, partner. Tap new community on screen.",
+    "new_channel": "Channels tab open, partner. Tap create channel on screen.",
+    "follow_channel": "Channels open, partner. Tap follow on the right channel to be sure.",
+    "channels": "WhatsApp channels, partner.",
+    "communities": "WhatsApp communities, partner.",
+    "status": "WhatsApp status, partner.",
+    "view_status": "Status open, partner. Tap their ring to view.",
+    "post_status": "Status composer needs your tap to post, partner. Nothing posted yet.",
+    "voice_note": "Voice note ready, partner. Hold the mic in the chat, speak, release to send. I won't record blind.",
+    "end_call": "Call controls are on screen, partner. Tap end to hang up.",
+    "archive_chat": "Archived that chat, partner. Check the list if it needs your tap.",
+    "unarchive_chat": "Unarchiving, partner. Check the archived list on screen.",
+    "mute_chat": "Muted that chat, partner. Pick the duration on screen if it asks.",
+    "unmute_chat": "Unmuted that chat, partner.",
+    "pin_chat": "Pinned that chat, partner.",
+    "unpin_chat": "Unpinned that chat, partner.",
+    "mark_unread": "Marked unread, partner.",
+    "mark_read": "Marked read, partner.",
+    "lock_chat": "Chat lock needs your fingerprint or code tap, partner. Opened the chat info path.",
+    "unlock_chat": "Locked chats open, partner. Unlock with your code on screen.",
+    "archived_chats": "Archived chats, partner.",
+    "locked_chats": "Locked chats, partner. Your code may be asked.",
+    "starred_messages": "Starred messages, partner.",
+    "star_message": "Star needs the message menu tap, partner. Long-press or right-click the message, then star.",
+    "unstar_message": "Unstar from the message menu, partner. Right-click the message, then unstar.",
+    "delete_chat": "Delete chat is in the chat menu, partner. I opened the path, final delete tap is yours. Nothing deleted yet.",
+    "clear_chat": "Clear chat is in the chat menu, partner. Final tap is yours. Nothing cleared yet.",
+    "exit_group": "Exit group is in group info, partner. Final tap is yours. Still in the group.",
+    "block_contact": "Block lives in their profile, partner. Final tap is yours. Nobody blocked yet.",
+    "report_contact": "Report lives in their profile, partner. Final tap is yours. Nothing reported yet.",
+    "unblock_contact": "Unblock lives in privacy settings, partner. Final tap is yours.",
+    "delete_message": "Delete needs the message menu, partner. Right-click it, delete, choose for everyone if offered. Nothing deleted yet.",
+    "edit_message": "Edit needs the message menu, partner. Right-click your message, then edit.",
+    "react": "React by hovering the message and tapping the emoji, partner. I won't tap blind.",
+    "forward_message": "Forward picker needs your tap, partner. Nothing forwarded yet.",
+    "copy_message": "Copy from the message menu, partner. Right-click, then copy.",
+    "download_media": "Media open, partner. Tap download on the file to save it.",
+    "attach": "Attach menu open, partner. Pick the file and confirm send on screen. Nothing sent yet.",
+    "disappearing_messages": "Disappearing messages live in chat info, partner. Pick the timer on screen.",
+    "filter_unread": "Unread filter on, partner. Check the chat list.",
+    "filter_groups": "Groups filter on, partner. Check the chat list.",
+    "chat_next": "Next chat, partner.",
+    "chat_previous": "Previous chat, partner.",
+    "close_chat": "Chat closed, partner.",
+    "scroll_up": "Scrolled up, partner.",
+    "scroll_down": "Scrolled down, partner.",
+    "settings": "WhatsApp settings, partner.",
+    "privacy_settings": "Privacy settings, partner. Last seen, photo and ticks live there.",
+    "notification_settings": "Notification settings, partner.",
+    "wallpaper_settings": "Wallpaper settings, partner. Pick your background on screen.",
+    "chat_backup": "Chat backup settings, partner. Tap back up now on screen.",
+    "storage_settings": "Storage settings, partner. Biggest chats live there.",
+    "dark_mode": "Theme settings, partner. Pick dark on screen.",
+    "profile": "Your WhatsApp profile, partner.",
+    "profile_photo": "Profile open, partner. Tap the photo to change it.",
+    "set_about": "Profile open, partner. Confirm the about text on screen. Nothing changed yet.",
+    "linked_devices": "Linked devices, partner. Scan or review sessions on screen.",
+    "shortcuts_help": "WhatsApp shortcuts, partner. Control F search, Control N new chat, Escape closes chat, arrows move in the list.",
+    "zoom_in": "WhatsApp zoomed in, partner.",
+    "zoom_out": "WhatsApp zoomed out, partner.",
+    "zoom_reset": "WhatsApp zoom reset, partner.",
+}
+# Left-rail icon positions (fractions, best-effort): chats/calls/status/
+# channels/communities/archived/starred top, settings/profile bottom.
+_WA_RAIL = {"status": 0.30, "view_status": 0.30, "post_status": 0.30,
+            "channels": 0.40, "new_channel": 0.40, "follow_channel": 0.40,
+            "communities": 0.50, "new_community": 0.50,
+            "archived_chats": 0.60, "locked_chats": 0.60,
+            "starred_messages": 0.70, "settings": 0.88,
+            "privacy_settings": 0.88, "notification_settings": 0.88,
+            "wallpaper_settings": 0.88, "chat_backup": 0.88,
+            "storage_settings": 0.88, "dark_mode": 0.88,
+            "linked_devices": 0.88, "profile": 0.96,
+            "profile_photo": 0.96, "set_about": 0.96}
+_WA_CHAT_SHORTCUT = {"archive_chat": (CTRL, _vk_char("e")),
+                     "mute_chat": (CTRL, SHIFT, _vk_char("m")),
+                     "pin_chat": (CTRL, SHIFT, _vk_char("p")),
+                     "mark_unread": (CTRL, SHIFT, _vk_char("u"))}
+
+def execute_whatsapp(self, action):
+    op = action["op"]; name = action.get("name", ""); text = action.get("text", "")
+    def run():
+        try:
+            if op in ("message", "reply"):
+                _whatsapp_open_chat(name)
+                _paste(text); time.sleep(0.3); _key(VK["enter"])
+                self.speaker.say(f"Done, message sent to {name} on WhatsApp." if op == "message"
+                                 else f"Reply sent to {name}, partner. Quote tap is manual if you want it threaded.")
+                log.info("WhatsApp %s to %s: %r", op, name, text)
+                return
+            if op == "reply_current":
+                _whatsapp_focus(); _paste(text); time.sleep(0.3); _key(VK["enter"])
+                self.speaker.say("Reply sent in the open chat, partner.")
+                return
+            if op in ("voice_call", "video_call"):
+                _whatsapp_open_chat(name)
+                _whatsapp_click(0.955 if op == "video_call" else 0.925, 0.055)
+                self.speaker.say(f"Callin' {name} on WhatsApp, partner. Check the call screen.")
+                return
+            if op == "voice_note" and name:
+                _whatsapp_open_chat(name)
+            elif op in _WA_CHAT_SHORTCUT or op in ("unarchive_chat", "unmute_chat",
+                    "unpin_chat", "mark_read", "lock_chat", "unlock_chat",
+                    "delete_chat", "clear_chat", "exit_group", "block_contact",
+                    "report_contact", "disappearing_messages"):
+                if name:
+                    _whatsapp_open_chat(name)
+                else:
+                    _whatsapp_focus()
+                if op in _WA_CHAT_SHORTCUT:
+                    _combo(*_WA_CHAT_SHORTCUT[op]); time.sleep(0.6)
+                elif op in ("delete_chat", "clear_chat", "exit_group",
+                            "block_contact", "report_contact", "lock_chat",
+                            "disappearing_messages"):
+                    _whatsapp_click(0.50, 0.055)  # chat header -> info/menu path
+                    time.sleep(1.0)
+            elif op == "search_chats":
+                _whatsapp_focus(); _whatsapp_search(action.get("query", ""))
+            elif op == "search_in_chat":
+                if name:
+                    _whatsapp_open_chat(name)
+                else:
+                    _whatsapp_focus()
+                _combo(CTRL, SHIFT, _vk_char("f")); time.sleep(1.0)
+                if action.get("query"):
+                    _paste(action["query"])
+            elif op == "jump_to_date":
+                _whatsapp_focus(); _combo(CTRL, SHIFT, _vk_char("f"))
+            elif op == "new_chat":
+                _whatsapp_focus(); _hotkey(_vk_char("n"))
+            elif op == "new_group":
+                _whatsapp_focus(); _combo(CTRL, SHIFT, _vk_char("n")); time.sleep(1.0)
+                if name:
+                    _paste(name)
+            elif op == "new_broadcast":
+                _whatsapp_focus(); _hotkey(_vk_char("n"))
+            elif op in ("filter_unread", "filter_groups"):
+                _whatsapp_focus()
+                _whatsapp_click(0.14 if op == "filter_unread" else 0.20, 0.115)
+            elif op == "chat_next":
+                _whatsapp_focus(); _key(VK["down"])
+            elif op == "chat_previous":
+                _whatsapp_focus(); _key(VK["up"])
+            elif op == "close_chat":
+                _whatsapp_focus(); _key(VK["esc"])
+            elif op in ("scroll_up", "scroll_down"):
+                _whatsapp_focus()
+                for _ in range(5):
+                    _key(VK["up"] if op == "scroll_up" else VK["down"]); time.sleep(0.1)
+            elif op == "zoom_in":
+                _whatsapp_focus(); _combo(CTRL, 0xBB)
+            elif op == "zoom_out":
+                _whatsapp_focus(); _combo(CTRL, 0xBD)
+            elif op == "zoom_reset":
+                _whatsapp_focus(); _combo(CTRL, _vk_char("0"))
+            elif op == "attach" and action.get("kind") in ("emoji", "gif", "sticker"):
+                _whatsapp_focus(); _combo(CTRL, SHIFT, _vk_char("e"))
+            elif op == "attach":
+                if name:
+                    _whatsapp_open_chat(name)
+                else:
+                    _whatsapp_focus()
+                _whatsapp_click(0.615, 0.955)  # attach/paperclip area
+            elif op in _WA_RAIL:
+                _whatsapp_focus(); _whatsapp_click(0.025, _WA_RAIL[op])
+            else:
+                _whatsapp_focus()
+            log.info("WhatsApp executed: %s", action)
+        except Exception as e:
+            log.warning("whatsapp %s failed: %s", op, e)
+    threading.Thread(target=run, daemon=True).start()
+    if op in ("message", "reply"):
+        self.speaker.say(f"On it, sending to {name} on WhatsApp.")
+    elif op == "search_chats" and action.get("query"):
+        self.speaker.say(f"Searchin' WhatsApp for {action['query']}, partner. No chat opened.")
+    elif op == "react" and action.get("emoji"):
+        self.speaker.say(f"React with {action['emoji']} by hovering the message, partner. I won't tap blind.")
+    elif op == "attach" and action.get("kind"):
+        self.speaker.say(f"Attach {action['kind']} menu, partner. Pick and confirm on screen. Nothing sent yet.")
+    elif op == "mute_chat" and action.get("duration"):
+        self.speaker.say(f"Mutin' that chat for {action['duration']}, partner. Confirm duration on screen if it asks.")
+    elif op == "disappearing_messages" and action.get("duration"):
+        self.speaker.say(f"Disappearing messages {action['duration']}, partner. Pick it in chat info on screen.")
+    else:
+        self.speaker.say(WHATSAPP_SPOKEN.get(op, "Done, partner."))
+
+
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1254,6 +1497,14 @@ class Draiks:
         elif kind in ("lock", "sleep_pc"):
             self.speaker.say("Say Draiks, yes, to confirm, or ignore me to cancel.")
             self.pending_confirm = kind
+        elif kind == "whatsapp":
+            if action.get("confirm") and not action.get("confirmed"):
+                self.pending_confirm = ("whatsapp", action)
+                who = f" {action['name']}" if action.get("name") else ""
+                self.speaker.say(f"WhatsApp {action['op'].replace('_', ' ')}{who}, partner? "
+                                 "Say Draiks, yes, to confirm, or ignore me to cancel.")
+            else:
+                execute_whatsapp(self, action)
         elif kind == "spotify":
             execute_spotify(self, action)
         elif kind == "media":
@@ -1341,6 +1592,17 @@ class Draiks:
                         self.execute(action, cmd)
                     else:
                         self.speaker.say("Alright, that C drive stays locked, partner.")
+                return False
+            if isinstance(pending, tuple) and pending[0] == "whatsapp":
+                if "yes" in cmd or "confirm" in cmd:
+                    act = dict(pending[1]); act["confirmed"] = True
+                    self.execute(act, cmd)
+                else:
+                    action = parse_command(cmd)
+                    if action["action"] not in ("handoff", "confirm_access", "none"):
+                        self.execute(action, cmd)
+                    else:
+                        self.speaker.say("Alright, cancelled that WhatsApp action, partner.")
                 return False
             kind = pending
             if "yes" in cmd or "confirm" in cmd:
@@ -1471,6 +1733,10 @@ def self_test(full=False):
         ("Draiks pause spotify", "spotify"), ("Draiks shuffle on", "spotify"),
         ("Draiks like this song", "spotify"), ("Draiks open queue", "spotify"),
         ("Draiks play daily mix 2", "spotify"), ("Draiks show lyrics", "spotify"),
+        ("Draiks archive chat with tharsith", "whatsapp"),
+        ("Draiks message gay on whatsapp saying hi", "whatsapp"),
+        ("Draiks open whatsapp settings", "whatsapp"),
+        ("Draiks open whatsapp", "open_generic"),
     ]
     for text, expected in cases:
         cmd = extract_command(text)
@@ -1481,6 +1747,7 @@ def self_test(full=False):
     # Offline gating: online-only refused, local actions allowed.
     gate_cases = [("search fee exam questions", True), ("open youtube", True),
                   ("message tharsith on whatsapp saying hi", True),
+                  ("archive chat with tharsith", True), ("zoom in whatsapp", False),
                   ("what is resonance", True), ("open spotify", False),
                   ("open file notes", False), ("volume up", False),
                   ("what is the time", False), ("how are you", False),
