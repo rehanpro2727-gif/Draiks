@@ -143,6 +143,27 @@ def parse_command(cmd: str) -> dict:
     if re.search(r"\b(are you|are we|is draiks|is the internet|internet|connection)\b.*\b(online|offline|connected|working)\b", c) \
             or re.search(r"\b(online or offline|offline or online|check (the )?(internet|connection)|internet status|connection status)\b", c):
         return {"action": "connectivity_status"}
+    # Presence: minute check-ins answered locally, never handoff.
+    if re.search(r"\b(can you hear me|you there|are you there|are you awake|are you listening|do you hear me|hello draiks)\b", c) or c in ("you there", "hear me"):
+        return {"action": "chat", "topic": "presence"}
+    # Sign-in / account help: escalate to Arthur explicitly, never ignore.
+    if re.search(r"\b(sign in|log in|login|sign up|password|otp|verification code)\b", c):
+        return {"action": "handoff", "text": c}
+    # Media control BEFORE generic pause: "pause spotify" is not pause-listening.
+    if re.search(r"\b(pause|stop)\b.*\b(spotify|music|song|track)\b", c) or c in ("pause music", "pause song"):
+        return {"action": "media", "value": "pause"}
+    if re.search(r"\b(resume|play)\b.*\b(spotify|music|song|track)\b", c) and "something" not in c:
+        return {"action": "media", "value": "play"}
+    if re.search(r"\b(next|skip)\b.*\b(song|track)\b", c) or c == "next":
+        return {"action": "media", "value": "next"}
+    if re.search(r"\b(previous|prev|last)\b.*\b(song|track)\b", c):
+        return {"action": "media", "value": "previous"}
+    # Voice timer: "set a timer for 5 minutes" / "remind me in 10 minutes"
+    m = re.search(r"\b(?:timer|remind me|alarm)\b.*?(\d+)\s*(second|seconds|minute|minutes|min|hour|hours)\b", c)
+    if m:
+        n = int(m.group(1)); unit = m.group(2)
+        secs = n if unit.startswith("second") else n * 3600 if unit.startswith("hour") else n * 60
+        return {"action": "timer", "seconds": secs}
     if re.search(r"\b(stop listening|pause|standby|be quiet)\b", c) or c == "go to sleep":
         return {"action": "pause"}
     if re.match(r"(resume|start listening|wake up|listen again)\b", c):
@@ -173,10 +194,14 @@ def parse_command(cmd: str) -> dict:
         return {"action": "play_spotify"}
     # Messaging: "message Tharsith on WhatsApp saying hi bro"
     m = re.match(r"(?:message|text|send a message to|send message to)\s+(.+?)\s+(?:on|in|via)\s+(whatsapp|discord)\s+(?:saying|that)\s+(.+)", c)
+    if m and m.group(1).strip() in ("arthur", "author"):
+        return {"action": "dictate", "app": "arthur", "text": m.group(3).strip(), "send": True}
     if m:
         return {"action": "send_message", "name": fix_contact(m.group(1)),
                 "app": m.group(2), "text": m.group(3).strip()}
     m = re.match(r"(?:message|text)\s+(.+?)\s+(?:saying|that)\s+(.+)", c)
+    if m and m.group(1).strip() in ("arthur", "author"):
+        return {"action": "dictate", "app": "arthur", "text": m.group(2).strip(), "send": True}
     if m:
         return {"action": "send_message", "name": fix_contact(m.group(1)),
                 "app": "whatsapp", "text": m.group(2).strip()}
@@ -184,6 +209,9 @@ def parse_command(cmd: str) -> dict:
     if m:
         return {"action": "send_message", "name": fix_contact(m.group(2)),
                 "app": m.group(3), "text": m.group(1).strip()}
+    m = re.match(r"(?:message|text)\s+(?:arthur|author)\s+(.+)", c)
+    if m and not re.search(r"\b(on|in|via)\s+(whatsapp|discord)\b", c):
+        return {"action": "dictate", "app": "arthur", "text": m.group(1).strip(), "send": True}
     # Message Arthur himself: "ask Arthur is anything pending" / "send a message to author stating ..."
     m = re.match(r"(?:ask|tell|message)\s+(?:arthur|author)\s+(?:that\s+|saying\s+)?(.+)", c)
     if m:
@@ -257,9 +285,10 @@ def parse_command(cmd: str) -> dict:
         return {"action": "open_site", "url": f"https://{m.group(1)}.{m.group(2)}"}
     if "access for sure" in c:
         return {"action": "confirm_access"}
-    m = re.search(r"\b(open|launch|start|play)\b\s+(.+)", c)
+    m = re.search(r"\b(open|launch|start|play)\b\s+(?:up\s+)?(.+)", c)
     if m:
         target = m.group(2).strip()
+        target = re.sub(r"\s+(?:in|on|via)\s+(?:brave|browser|bravee)$", "", target).strip()
         target = re.sub(r"\b(please|for me|the app|app)\b", "", target).strip()
         file_m = re.match(r"(?:the\s+)?(file|folder|document)\s+(?:named\s+|called\s+)?(.+)", target)
         if file_m:
@@ -268,6 +297,9 @@ def parse_command(cmd: str) -> dict:
             if alias in target:
                 return {"action": "open_app", "app": app}
         return {"action": "open_generic", "target": fix_app_name(target)}
+    if re.search(r"\bclose\b.*\btabs?\b", c):
+        scope = "all" if re.search(r"\ball\b", c) else "current"
+        return {"action": "close_tab", "scope": scope}
     m = re.search(r"\b(close|quit|exit|kill)\b\s+(.+)", c)
     if m:
         target = m.group(2).strip()

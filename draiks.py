@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draiks — Mohammed's always-on, only-his-voice PC assistant (v1).
+"""Draiks â€” Mohammed's always-on, only-his-voice PC assistant (v1).
 
 Pipeline (all local): mic -> energy VAD -> faster-whisper (tiny.en, CPU)
 -> wake-name check ("Draiks", fuzzy) -> speaker verification vs enrolled
@@ -340,10 +340,10 @@ class Listener:
                     continue
                 rms = float(np.sqrt(np.mean(chunk ** 2)) + 1e-9)
                 if not speaking:
-                    self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped: loud room must not desensitise (Wispr-like)
+                    self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped (Wispr-like)
                     pre_roll.append(chunk)
-                    pre_roll = pre_roll[-20:]  # 600 ms pre-roll: soft word onsets kept
-                    if rms > max(0.007, self.noise_floor * 2.6):  # sensitive trigger, Wispr-like soft speech
+                    pre_roll = pre_roll[-20:]  # 600 ms pre-roll
+                    if rms > max(0.007, self.noise_floor * 2.6):  # sensitive trigger (Wispr-like)
                         speaking, silence, voiced = True, 0.0, 0.03
                         current = list(pre_roll)
                 else:
@@ -354,13 +354,11 @@ class Listener:
                         silence = 0.0
                         voiced += 0.03
                     dur = len(current) * 0.03
-                    if silence >= 0.8 or dur >= 12:  # dont clip soft endings / pauses
+                    if silence >= 0.8 or dur >= 12:
                         audio = np.concatenate(current)
                         speaking, current = False, []
-                        if dur >= 0.4 and voiced >= 0.18:  # short wake word still counts
+                        if dur >= 0.4 and voiced >= 0.18:
                             yield audio
-        # Mic stream stalled and was closed above: reopen fresh stream
-        # instead of going silent until the 20-min watchdog fires.
         time.sleep(1.0)
         yield from self.utterances(timeout=timeout)
 
@@ -733,7 +731,7 @@ class Draiks:
                      int(self.cfg.get("pause_auto_resume_seconds", 1800)))
         if now - self._last_heartbeat < float(self.cfg.get("heartbeat_seconds", 25)):
             return
-        if self.listener.last_audio_at and now - self.listener.last_audio_at > 20:  # mic-dead timestamp +10s tolerance
+        if self.listener.last_audio_at and now - self.listener.last_audio_at > 20:  # mic-dead timestamp +10s
             return  # mic stream dead: let heartbeat go stale for watchdog
         self._last_heartbeat = now
         try:
@@ -1335,3 +1333,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
