@@ -55,6 +55,9 @@ DEFAULT_CONFIG = {
     "verify_threshold": 0.55,
     "whisper_beam_size": 1,
     "whisper_cpu_threads": 8,
+    "whisper_device": "cpu",  # "cuda" for GPU (RTX 3050), auto CPU fallback
+    "whisper_compute_type": "int8",  # cuda: float16 / int8_float16
+    "whisper_fallback_cpu": True,
     "wake_window_chat_voice_floor": 0.42,
     "wake_window_command_voice_floor": 0.32,
     "tts_rate": 178,
@@ -85,7 +88,7 @@ def load_config():
     p = BASE / "config.json"
     if p.exists():
         try:
-            cfg.update(json.loads(p.read_text(encoding="utf-8")))
+            cfg.update(json.loads(p.read_text(encoding="utf-8-sig")))
         except Exception:
             pass
     return cfg
@@ -632,52 +635,103 @@ INITIAL_PROMPT = (
 )
 
 
+def _register_cuda_dll_dirs():
+    """Make pip-installed cuBLAS/cuDNN DLLs findable by ctranslate2."""
+    import sys
+    roots=[Path(sys.prefix)/"Lib"/"site-packages"/"nvidia",
+           Path(sys.executable).resolve().parent.parent/"Lib"/"site-packages"/"nvidia"]
+    extra=[Path(r"C:\Program Files\Blackmagic Design\DaVinci Resolve")]  # bundles cuBLAS12+cuDNN9
+    seen=set()
+    for root in roots:
+        if not root.exists():
+            continue
+        for bin_dir in root.glob("*/bin"):
+            d=str(bin_dir)
+            if d in seen:
+                continue
+            seen.add(d)
+            try:
+                os.add_dll_directory(d)
+            except Exception:
+                pass
+            if d not in os.environ.get("PATH",""):
+                os.environ["PATH"]=d+os.pathsep+os.environ.get("PATH","")
+    for d in extra:
+        if d.exists() and (d/"cudnn64_9.dll").exists():
+            try: os.add_dll_directory(str(d))
+            except Exception: pass
+            if str(d) not in os.environ.get("PATH",""):
+                os.environ["PATH"]=str(d)+os.pathsep+os.environ.get("PATH","")
+            seen.add(str(d))
+    return sorted(seen)
+
+
 class Transcriber:
-    def __init__(self, model_name="small.en", beam_size=1, cpu_threads=8):
+    def __init__(self, model_name="small.en", beam_size=1, cpu_threads=8,
+                 device="cpu", compute_type=None, fallback_cpu=True):
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
         self.beam_size = beam_size
         self.model_name = model_name
-        # Prefer a complete local small.en whenever it exists, even if
-        # config still says base.en (download may finish later).
+        self.device = "cpu"
+        self.compute_type = "int8"
+        device = (device or "cpu").lower()
+        if device == "cuda":
+            dirs = _register_cuda_dll_dirs()
+            log.info("CUDA DLL dirs registered: %s", dirs)
+            attempts = [("cuda", compute_type or "float16")]
+            if fallback_cpu:
+                attempts.append(("cpu", "int8"))
+        else:
+            attempts = [("cpu", compute_type or "int8")]
         candidates = [model_name] + [m for m in ("base.en", "tiny.en") if m != model_name]
         if (MODELS / "small.en-local" / "model.bin").exists() and \
                 (MODELS / "small.en-local" / "model.bin").stat().st_size == 483_545_366:
             candidates = ["small.en"] + [m for m in candidates if m != "small.en"]
         last_exc = None
-        for name in candidates:
-            local_dir = MODELS / (name + "-local")
-            if (local_dir / "model.bin").exists() and (local_dir / "model.bin").stat().st_size == 483_545_366:
-                try:
-                    self.model = WhisperModel(str(local_dir), device="cpu", compute_type="int8",
-                                              cpu_threads=cpu_threads)
-                    self.model_name = name
+        loaded = False
+        for dev, comp in attempts:
+            for name in candidates:
+                local_dir = MODELS / (name + "-local")
+                sources = []
+                if (local_dir / "model.bin").exists() and (local_dir / "model.bin").stat().st_size == 483_545_366:
+                    sources.append(str(local_dir))
+                sources.append(name)
+                for src in sources:
+                    try:
+                        kwargs = dict(device=dev, compute_type=comp)
+                        if dev == "cpu":
+                            kwargs["cpu_threads"] = cpu_threads
+                        if src == name:
+                            kwargs.update(download_root=str(MODELS), local_files_only=True)
+                        self.model = WhisperModel(src, **kwargs)
+                        self.model_name = name
+                        self.device = dev
+                        self.compute_type = comp
+                        loaded = True
+                        break
+                    except Exception as e:
+                        last_exc = e
+                        log.warning("Whisper %s on %s/%s failed (%s); trying fallback.", src, dev, comp, e)
+                if loaded:
                     break
-                except Exception as e:
-                    log.warning("Local model dir %s failed (%s).", local_dir, e)
-            try:
-                self.model = WhisperModel(name, device="cpu", compute_type="int8",
-                                          cpu_threads=cpu_threads,
-                                          download_root=str(MODELS), local_files_only=True)
-                self.model_name = name
+            if loaded:
                 break
-            except Exception:
-                if name == "small.en" and (MODELS / "models--Systran--faster-whisper-base.en").exists():
-                    log.warning("small.en not cached and base.en is; skipping download to stay listening.")
-                    continue
-                try:
-                    self.model = WhisperModel(name, device="cpu", compute_type="int8",
-                                              cpu_threads=cpu_threads,
-                                              download_root=str(MODELS))
-                    self.model_name = name
-                    break
-                except Exception as e:
-                    last_exc = e
-                    log.warning("Whisper model %s unavailable (%s); trying fallback.", name, e)
-        else:
+            if dev == "cuda":
+                log.warning("GPU Whisper failed; falling back to CPU int8 threads=%d.", cpu_threads)
+        if not loaded:
             raise RuntimeError("No Whisper model could load: %s" % last_exc)
-        log.info("Whisper model loaded: %s (beam=%d, threads=%d)",
-                 self.model_name, self.beam_size, cpu_threads)
+        # Warm up GPU kernels so first real command is not the slow one.
+        try:
+            import numpy as _np
+            _segs, _ = self.model.transcribe(_np.zeros(16000, dtype=_np.float32),
+                language="en", beam_size=1, best_of=1, temperature=0.0,
+                vad_filter=False, without_timestamps=True)
+            list(_segs)
+        except Exception as e:
+            log.warning("Whisper warmup failed (%s).", e)
+        log.info("Whisper model loaded: %s (device=%s, compute=%s, beam=%d, threads=%d)",
+                 self.model_name, self.device, self.compute_type, self.beam_size, cpu_threads)
 
     def transcribe(self, audio) -> str:
         segments, _ = self.model.transcribe(
@@ -1707,7 +1761,7 @@ class Coco:
         self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
         self.speaker.suppress_tail = float(cfg.get("tts_mic_suppress_tail_seconds", 0.4))
         self.listener = self._make_listener()
-        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)))
+        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)), device=cfg.get("whisper_device", "cpu"), compute_type=cfg.get("whisper_compute_type"), fallback_cpu=bool(cfg.get("whisper_fallback_cpu", True)))
         self.store = load_voiceprint()
         self.paused = False
         self.paused_since = 0.0
@@ -1818,7 +1872,7 @@ class Coco:
         log.warning("Self-heal #%d at %s: %s", self.error_count, where, exc)
         try:
             if where == "stt":
-                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 1)), int(self.cfg.get("whisper_cpu_threads", 8)))
+                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 1)), int(self.cfg.get("whisper_cpu_threads", 8)), device=self.cfg.get("whisper_device", "cpu"), compute_type=self.cfg.get("whisper_compute_type"), fallback_cpu=bool(self.cfg.get("whisper_fallback_cpu", True)))
                 log.info("Self-heal: STT model reloaded.")
             elif where == "mic":
                 self.listener = self._make_listener()
@@ -2397,7 +2451,7 @@ def self_test(full=False):
     print("Voiceprint enrolled:", bool(store))
     if full:
         cfg = load_config()
-        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)))
+        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)), device=cfg.get("whisper_device", "cpu"), compute_type=cfg.get("whisper_compute_type"), fallback_cpu=bool(cfg.get("whisper_fallback_cpu", True)))
         # synthetic speech via SAPI -> wav -> whisper
         wav_path = DATA / "selftest_tts.wav"
         DATA.mkdir(parents=True, exist_ok=True)
