@@ -2,7 +2,7 @@
     "mic_device":  null,
     "tts_rate":  178,
     "verify_threshold":  0.55,
-    "wake_name":  "Draiks",
+    "wake_name":  "Coco",
     "whisper_model":  "small.en",
     "tts_voice":  "en-US-ChristopherNeural",
     "tts_pitch":  "-10Hz",

@@ -1,10 +1,9 @@
-"""Wake-name detection + command parsing for Draiks. Pure functions, unit-testable."""
+"""Wake-name detection + command parsing for Coco. Pure functions, unit-testable."""
 import difflib
 import re
 
 WAKE_VARIANTS = {
-    "draiks", "draik", "drakes", "drake", "drex", "drax", "drayks",
-    "drikes", "dranks", "breaks", "draggs", "drak", "jaiks", "draigs",
+    "coco", "koco", "cocoa", "koko", "cocco", "coko", "cocoo",
 }
 
 APP_ALIASES = {
@@ -65,7 +64,7 @@ WORD_FIXES = {
     "inducter": "inductor", "transister": "transistor",
     "op amp": "opamp", "flip flop": "flip-flop", "tiristor": "thyristor",
     "smash buddy": "smash buddy", "delete for sure": "delete for sure",
-    "emr": "emf", "e m f": "emf", "jaiks": "draiks", "drakes": "draiks",
+    "emr": "emf", "e m f": "emf", "koco": "coco", "cocoa": "coco",
     "bro code": "bro code", "say less": "say less",
     "off line": "offline", "on line": "online", "off-line": "offline",
     "refine his tears": "refine his ears", "refine tears": "refine ears",
@@ -102,13 +101,13 @@ def normalise(text: str) -> str:
 def _is_wake_token(tok: str) -> bool:
     if tok in WAKE_VARIANTS:
         return True
-    return difflib.SequenceMatcher(None, tok, "draiks").ratio() >= 0.72
+    return len(tok) >= 3 and difflib.SequenceMatcher(None, tok, "coco").ratio() >= 0.75
 
 
 def extract_command(text: str):
     """Return command text after the wake name, '' if wake only, None if no wake."""
     toks = normalise(text).split()
-    for i, tok in enumerate(toks[:2]):  # wake name at start ("hey Draiks" ok); mid-sentence mentions ignored
+    for i, tok in enumerate(toks[:2]):  # wake name at start ("hey Coco" ok); mid-sentence mentions ignored
         if _is_wake_token(tok):
             return " ".join(toks[i + 1:])
     return None
@@ -342,7 +341,7 @@ def parse_spotify(c: str):
 # Returns {"action":"whatsapp","op":..., ...} or None. Fires only on WhatsApp
 # context or unambiguous chat phrases, so Spotify/media/timer/question routing
 # never hijack. Destructive / calling / posting ops carry confirm=True; the
-# executor asks "say Draiks, yes" before doing anything. Training note: parse
+# executor asks "say Coco, yes" before doing anything. Training note: parse
 # only -- no messages are sent and no chats are opened by the test suite.
 def parse_whatsapp(c: str):
     def W(op, **kw):
@@ -619,7 +618,7 @@ def parse_command(cmd: str) -> dict:
     c = fix_words(normalise(cmd))
     if not c:
         return {"action": "none"}
-    # Meta: talking ABOUT Draiks sending things -> answer locally, never forward.
+    # Meta: talking ABOUT Coco sending things -> answer locally, never forward.
     if re.search(r"\b(why|what for)\b.*\b(send|sending|sent)\b.*\barthur\b", c) \
             or re.search(r"\b(do not|dont|never|stop)\b.*\bsend\b.*\b(arthur|other)\b", c):
         return {"action": "chat", "topic": "meta_send"}
@@ -627,11 +626,11 @@ def parse_command(cmd: str) -> dict:
     if re.search(r"\b(do not|dont|never)\b.*\b(sleep|lock|open|close|send)\b", c):
         return {"action": "none"}
     # Connectivity status: answered locally, online or offline.
-    if re.search(r"\b(are you|are we|is draiks|is the internet|internet|connection)\b.*\b(online|offline|connected|working)\b", c) \
+    if re.search(r"\b(are you|are we|is coco|is the internet|internet|connection)\b.*\b(online|offline|connected|working)\b", c) \
             or re.search(r"\b(online or offline|offline or online|check (the )?(internet|connection)|internet status|connection status)\b", c):
         return {"action": "connectivity_status"}
     # Presence: minute check-ins answered locally, never handoff.
-    if re.search(r"\b(can you hear me|you there|are you there|are you awake|are you listening|do you hear me|hello draiks)\b", c) or c in ("you there", "hear me"):
+    if re.search(r"\b(can you hear me|you there|are you there|are you awake|are you listening|do you hear me|hello coco)\b", c) or c in ("you there", "hear me"):
         return {"action": "chat", "topic": "presence"}
     # Sign-in / account help: escalate to Arthur explicitly, never ignore.
     if re.search(r"\b(sign in|log in|login|sign up|password|otp|verification code)\b", c):
@@ -749,7 +748,7 @@ def parse_command(cmd: str) -> dict:
     if re.match(r"(how are you|whats up|what is up|who are you|how is it going)\b", c):
         topic = "identity" if c.startswith("who are you") else "how_are_you"
         return {"action": "chat", "topic": topic}
-    # General question -> Arthur answers (Draiks is mini-Arthur, Arthur is the brain).
+    # General question -> Arthur answers (Coco is mini-Arthur, Arthur is the brain).
     # Real questions only: lone "what"/fragments are ignored, never forwarded.
     words = c.split()
     is_question = (
@@ -845,7 +844,7 @@ LOCAL_WHATSAPP_OPS = {"zoom_in", "zoom_out", "zoom_reset", "shortcuts_help",
                       "close_chat", "chat_next", "chat_previous", "scroll_up", "scroll_down"}
 
 # open_generic targets that are actually websites in Brave (mirror of SITES
-# in draiks.py); opening these needs internet, opening local apps does not.
+# in coco.py); opening these needs internet, opening local apps does not.
 ONLINE_SITE_TARGETS = {
     "youtube", "gmail", "github", "google", "instagram", "reddit", "twitter",
     "x", "linkedin web", "grok", "chatgpt web", "claude web", "spotify web",

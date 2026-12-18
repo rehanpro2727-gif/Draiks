@@ -38,8 +38,8 @@ cases = [
 ("make a new group on whatsapp","new_group"),
 ("create broadcast list called family","new_broadcast"),
 ("create a community on whatsapp","new_community"),
-("create a channel called draiks updates on whatsapp","new_channel"),
-("follow the draiks channel on whatsapp","follow_channel"),
+("create a channel called coco updates on whatsapp","new_channel"),
+("follow the coco channel on whatsapp","follow_channel"),
 ("open channels on whatsapp","channels"),
 ("open communities on whatsapp","communities"),
 # status

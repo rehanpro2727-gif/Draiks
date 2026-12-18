@@ -1,4 +1,4 @@
-"""Lightweight speaker embedding for Draiks.
+"""Lightweight speaker embedding for Coco.
 
 Log-mel filterbank statistics (mean/std/delta-mean) with per-utterance CMVN.
 No heavy ML dependency: numpy only. This is a pragmatic v1 voiceprint —
