@@ -117,6 +117,20 @@ def extract_command(text: str):
     return None
 
 
+# Descriptive/complaint speech guard (2026-12-18 loop incident): Rehan dictating
+# to Arthur "Coco opens YouTube fullscreen, after that he opens a new tab and
+# types F/K, repeating again and again, fix him" was executed as commands.
+_DESCRIPTIVE = [
+    r"\bcoco is\b", r"\bhe (is|opens|opened|types|typed|presses|pressed|keeps|wants|does|did|repeats|repeating)\b",
+    r"\bafter that he\b", r"\bagain and again\b", r"\brepeating (that|this|the)\b",
+    r"\bfix him\b", r"\bterminate (that|this|the) process\b", r"\bhe just\b",
+    r"\btypes? [fk]\b", r"\bpressing [fk]\b", r"\bworking fine and he\b",
+    r"\bi don t know what he\b", r"\bjust once\b.*\bbut he\b",
+]
+def is_descriptive_speech(text: str) -> bool:
+    t = normalise(text)
+    return any(re.search(pat, t) for pat in _DESCRIPTIVE)
+
 
 STOPWORDS = {"the", "a", "an", "for", "of", "on", "in", "to", "please", "up",
              "is", "are", "it", "that", "this", "me", "my", "you", "i"}

@@ -33,7 +33,7 @@ MODELS = BASE / "models"
 SR = 16000
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from commands import extract_command, parse_command, requires_internet, offline_blocked_reply  # noqa: E402
+from commands import extract_command, parse_command, requires_internet, offline_blocked_reply, is_descriptive_speech  # noqa: E402
 import voiceprint as vp  # noqa: E402
 
 ENROLL_SENTENCES = [
@@ -1717,6 +1717,7 @@ class Coco:
         self.verified_until = 0  # session trust: verify once, trusted for 1 hour
         self.offline_blocked_pending = False  # an online-only command was refused offline
         self.queued_offline = 0  # handoffs queued for Arthur while offline
+        self._last_exec = {}  # debounce: action-key -> timestamp
         self.connectivity = ConnectivityMonitor(cfg, on_transition=self._on_connectivity)
         self.speaker.online = self.connectivity._probe()  # correct TTS mode from boot, even offline
         self.speaker.prewarm([
@@ -1851,6 +1852,18 @@ class Coco:
 
     def execute(self, action: dict, raw_text: str):
         kind = action["action"]
+        # Debounce duplicate browser/YouTube ops: same op within 10s = repeat, skip.
+        # Fullscreen/new-tab/play-toggle keys must fire exactly once per command.
+        if kind == "browser":
+            op = action.get("op", "")
+            key = f"browser:{op}:{action.get('query','')}:{action.get('index','')}"
+            now = time.time()
+            window = 10.0 if op in ("yt_fullscreen", "new_tab", "yt_play", "yt_pause",
+                                     "yt_play_result", "yt_play_query", "fullscreen") else 4.0
+            if now - self._last_exec.get(key, 0) < window:
+                log.info("Debounced duplicate browser op %s within %.0fs; skipped.", op, window)
+                return
+            self._last_exec[key] = now
         if kind == "connectivity_status":
             online = self.connectivity.is_online()
             self.speaker.say("We're online, partner. Full power." if online else
@@ -2138,6 +2151,9 @@ class Coco:
         if cmd is None:
             log.debug("Ignored non-wake utterance (%d chars)", len(text))
             return False
+        if cmd and is_descriptive_speech(text):
+            log.info("Descriptive speech ignored (not a command): %r", text)
+            return False
         meta = getattr(self.listener, "last_meta", {}) or {}
         playback = bool(meta.get("output_active"))
         if playback:
@@ -2231,6 +2247,9 @@ class Coco:
                     ok, score = self.verify_session(audio)
                     text = self.stt.transcribe(audio)
                     if self.store and ok and extract_command(text) is None:
+                        if is_descriptive_speech(text):
+                            log.info("Wake-window descriptive speech ignored: %r", text)
+                            continue
                         action = parse_command(text.strip().lower())
                         if action["action"] not in ("handoff", "none"):
                             _, vscore = verify(audio, self.store)
