@@ -54,7 +54,7 @@ DEFAULT_CONFIG = {
     "whisper_model": "small.en",
     "verify_threshold": 0.55,
     "whisper_beam_size": 1,
-    "whisper_cpu_threads": 10,
+    "whisper_cpu_threads": 8,
     "wake_window_chat_voice_floor": 0.42,
     "wake_window_command_voice_floor": 0.32,
     "tts_rate": 178,
@@ -542,7 +542,7 @@ class Listener:
                     if not output_active:  # playback must not desensitise the VAD
                         self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped (Wispr-like)
                     pre_roll.append(chunk)
-                    pre_roll = pre_roll[-20:]  # 600 ms pre-roll
+                    pre_roll = pre_roll[-13:]  # 390 ms pre-roll (speed-tuned)
                     trigger = max(0.007, self.noise_floor * 2.6)  # sensitive trigger (Wispr-like)
                     if output_active:
                         # System audio playing: only close-mic voice should trip the VAD.
@@ -568,7 +568,7 @@ class Listener:
                         silence = 0.0
                         voiced += 0.03
                     dur = len(current) * 0.03
-                    if silence >= float(self.cfg.get("vad_trailing_silence", 0.35)) or dur >= 12:
+                    if silence >= float(self.cfg.get("vad_trailing_silence", 0.28)) or dur >= 8:
                         audio = np.concatenate(current)
                         speaking, current = False, []
                         if dur >= 0.4 and voiced >= 0.18:
@@ -576,7 +576,7 @@ class Listener:
                             # utterances unlikely to be a wake call. Clear
                             # close-mic speech (peak above gate) never skipped.
                             _peak = float(getattr(self, "_meta", {}).get("mic_peak_rms", 0.0))
-                            if _peak < float(self.cfg.get("ambient_gate_peak_rms", 0.012)) and voiced < 0.35:
+                            if _peak < float(self.cfg.get("ambient_gate_peak_rms", 0.016)) and voiced < 0.45:
                                 continue
                             self.last_meta = dict(getattr(self, "_meta",
                                 {"output_active": False, "output_peak_max": 0.0, "mic_peak_rms": 0.0}))
@@ -624,26 +624,16 @@ def preprocess_audio(audio):
 
 
 INITIAL_PROMPT = (
-    "Coco, Rehan, Rithu, Rithuu, Tharsith, Gay, Arthur, bro, partner, reckon, "
-    "say less, refine his ears, hearing upgrade, he cannot listen, mumbling, jumbling, "
-    "open Spotify, play something good, close Spotify, open ChatGPT, open Claude, "
-    "open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, "
-    "open Brave, open VS Code, message Rithu on WhatsApp saying, message Tharsith on WhatsApp saying, "
-    "message on Discord saying, ask Arthur, tell Arthur, type in Claude and send, ask ChatGPT, "
-    "access for sure, delete for sure, time to smash buddy, volume up, volume down, "
-    "what is the time, FEEE exam, resonance, impedance, capacitor, inductor, transistor, "
-    "opamp, flip-flop, thyristor, transformer, induction motor, alternator, LVDT, EMF, "
-    "study, revision, timetable, wake me up, remind me, search Google for, "
-    "archive chat, mute chat, pin chat, mark unread, starred messages, archived chats, "
-    "disappearing messages, linked devices, new group, broadcast, community, channel, "
-    "whatsapp status, voice note, video call, search chats, reply to, react with heart, "
-    "do not send to Arthur, refine Coco, train Coco, backtick, are you online, "
-    "are you offline, offline mode, online mode, thank you, good night."
+    "Coco, Rehan, Rithuu, Tharsith, Gay, Arthur, partner, open Spotify, play something good, "
+    "next song, queue, playlist, shuffle, repeat, lyrics, open WhatsApp, message Rithuu on WhatsApp saying, "
+    "archive chat, mute chat, pin chat, starred messages, voice note, video call, open Brave, open Claude, "
+    "open ChatGPT, open YouTube, ask Arthur, access for sure, delete for sure, volume up, volume down, "
+    "what is the time, remind me, search Google for, are you online, thank you, good night."
 )
 
 
 class Transcriber:
-    def __init__(self, model_name="small.en", beam_size=1, cpu_threads=10):
+    def __init__(self, model_name="small.en", beam_size=1, cpu_threads=8):
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
         self.beam_size = beam_size
@@ -1384,7 +1374,7 @@ class Coco:
         self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
         self.speaker.suppress_tail = float(cfg.get("tts_mic_suppress_tail_seconds", 0.4))
         self.listener = self._make_listener()
-        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 10)))
+        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)))
         self.store = load_voiceprint()
         self.paused = False
         self.paused_since = 0.0
@@ -1417,6 +1407,12 @@ class Coco:
             "We're offline, partner. Can't reach Google right now. Files and apps still work fine.",
             "We're online, partner. Full power.",
             "Back online, partner.",
+            "Playin', partner.", "Paused, partner.", "Next track, partner.", "Previous track, partner.",
+            "Shuffle toggled, partner.", "Repeat toggled, partner.", "Liked, partner. Saved to your library.",
+            "Here's your queue, partner.", "Your liked songs, partner.", "Lyrics, partner.",
+            "Tab closed, partner.", "Tabs closed, partner.", "Done, partner.",
+            "Say less, partner. Always got you.", "Right here, partner. Ears on you, always.",
+            "I'm here, partner. Hear you loud and clear.",
         ])
 
     def _make_listener(self):
@@ -1488,7 +1484,7 @@ class Coco:
         log.warning("Self-heal #%d at %s: %s", self.error_count, where, exc)
         try:
             if where == "stt":
-                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 1)), int(self.cfg.get("whisper_cpu_threads", 10)))
+                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 1)), int(self.cfg.get("whisper_cpu_threads", 8)))
                 log.info("Self-heal: STT model reloaded.")
             elif where == "mic":
                 self.listener = self._make_listener()
@@ -2038,7 +2034,7 @@ def self_test(full=False):
     print("Voiceprint enrolled:", bool(store))
     if full:
         cfg = load_config()
-        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 10)))
+        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 8)))
         # synthetic speech via SAPI -> wav -> whisper
         wav_path = DATA / "selftest_tts.wav"
         DATA.mkdir(parents=True, exist_ok=True)
@@ -2103,6 +2099,14 @@ def main():
         Coco(load_config()).run()
 
 
+def _raise_priority():
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL
+    except Exception:
+        pass
+
 if __name__ == "__main__":
+    _raise_priority()
     main()
 
