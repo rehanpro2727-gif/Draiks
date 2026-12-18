@@ -646,8 +646,12 @@ def parse_browser(c: str):
     if re.search(r"\b(spotify|whatsapp|discord)\b", c) and not (brave or yt):
         return None
     if c in ("open brave", "close brave", "launch brave", "open youtube",
-             "close youtube", "open browser", "close browser"):
+             "open browser", "close browser"):
         return None  # generic open/close app handling owns these
+    # "close YouTube" = close that ONE tab, never the whole Brave app.
+    # ("tabs" is often misheard as "apps"; trailing filler is common.)
+    if re.match(r"close\s+(?:the\s+)?youtube(?:\s+(?:tab|tabs|app|apps))?(?:\s+(?:please|now|that s it|thats it))?$", c):
+        return B("close_tab", target="youtube")
 
     # ---- YouTube search / play by name ----
     m = re.match(r"(?:search|find|look for)\s+(?:for\s+)?(.+?)\s+on\s+youtube$", c)
@@ -782,10 +786,13 @@ def parse_browser(c: str):
             return B("yt_next_video")
 
     # ---- Brave tabs / windows ----
-    if re.search(r"\b(close|quit)\b.*\ball\b.*\btabs?\b", c) or c == "close all tabs":
+    individual = bool(re.search(r"\b(individually|one by one|single|each)\b", c))
+    if not individual and (re.search(r"\b(close|quit)\b.*\ball\b.*\btabs?\b", c) or c == "close all tabs"):
         return B("close_all_tabs", confirm=True)
-    if re.search(r"\bclose\b.*\b(this\s+|current\s+)?tab\b", c) or c == "close tab":
-        return B("close_tab")
+    if re.search(r"\bclose\b.*\btabs?\b", c) or c == "close tab":
+        # One tab only, even when phrased plural ("close tabs one by one",
+        # "close YouTube tabs individually"). Repeat the command per tab.
+        return B("close_tab", target="youtube" if yt else "")
     if re.search(r"\b(new|open a|open)\b.*\bprivate\b.*\b(window|tab)?\b", c) or re.search(r"\b(private window|incognito|private tab|private browsing)\b", c):
         return B("new_private_window")
     if re.search(r"\b(new|open a|open another)\b.*\bwindow\b", c) or c == "new window":
@@ -1077,8 +1084,10 @@ def parse_command(cmd: str) -> dict:
                 return {"action": "open_app", "app": app}
         return {"action": "open_generic", "target": fix_app_name(target)}
     if re.search(r"\bclose\b.*\btabs?\b", c):
-        scope = "all" if re.search(r"\ball\b", c) else "current"
-        return {"action": "close_tab", "scope": scope}
+        if re.search(r"\ball\b", c) and not re.search(r"\b(individually|one by one)\b", c):
+            return {"action": "browser", "op": "close_all_tabs", "confirm": True}
+        return {"action": "browser", "op": "close_tab",
+                "target": "youtube" if "youtube" in c else ""}
     m = re.search(r"\b(close|quit|exit|kill)\b\s+(.+)", c)
     if m:
         target = m.group(2).strip()

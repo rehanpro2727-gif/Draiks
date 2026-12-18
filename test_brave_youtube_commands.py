@@ -12,6 +12,15 @@ CASES = [
     ("close tab", "browser", "close_tab"), ("close this tab", "browser", "close_tab"),
     ("close current tab", "browser", "close_tab"),
     ("close all tabs", "browser", "close_all_tabs"),
+    ("close youtube tab", "browser", "close_tab"),
+    ("close the youtube tab", "browser", "close_tab"),
+    ("close youtube", "browser", "close_tab"),
+    ("close youtube apps", "browser", "close_tab"),
+    ("close youtube that s it", "browser", "close_tab"),
+    ("close tabs one by one", "browser", "close_tab"),
+    ("close tabs individually", "browser", "close_tab"),
+    ("close individual tabs", "browser", "close_tab"),
+    ("close youtube tabs individually", "browser", "close_tab"),
     ("reopen closed tab", "browser", "reopen_tab"),
     ("restore tab", "browser", "reopen_tab"),
     ("next tab", "browser", "next_tab"), ("previous tab", "browser", "previous_tab"),
@@ -156,6 +165,8 @@ def main():
     print(f"Guards: {len(GUARDS)-gfails}/{len(GUARDS)} pass")
     # confirm flags + query/number extraction + offline gating
     assert parse_command("close all tabs").get("confirm") is True
+    assert parse_command("close youtube").get("target") == "youtube"
+    assert parse_command("close tabs one by one").get("op") == "close_tab"
     assert parse_command("clear browsing data").get("confirm") is True
     assert parse_command("unsubscribe from this channel").get("confirm") is True
     assert parse_command("tab 3").get("number") == 3

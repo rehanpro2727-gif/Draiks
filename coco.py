@@ -1463,6 +1463,39 @@ def _brave_titles():
     except Exception:
         return []
 
+def _foreground_title():
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "Add-Type '[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();' -Name FG -Namespace ZFG; "
+                            "$h=[ZFG.FG]::GetForegroundWindow(); "
+                            "(Get-Process | Where-Object { $_.MainWindowHandle -eq $h } | Select-Object -First 1).MainWindowTitle"],
+                           capture_output=True, text=True, timeout=10)
+        return (r.stdout or "").strip()
+    except Exception:
+        return ""
+
+def _close_one_tab(target=""):
+    """Close exactly ONE Brave tab (Ctrl+W). Focus Brave first (YouTube
+    window preferred, never Arthur chat); if target is youtube and the
+    current tab is not YouTube, cycle tabs to find it. Never closes the
+    whole app: if no Brave/YouTube tab is found, do nothing."""
+    titles = [t for t in _brave_titles() if "Arthur" not in t]
+    if not titles:
+        return False
+    _brave_focus(wait=0.6)
+    if target == "youtube" and "youtube" not in _foreground_title().lower():
+        for _ in range(15):
+            _combo(CTRL, VK["tab"]); time.sleep(0.45)
+            if "youtube" in _foreground_title().lower():
+                break
+        else:
+            return False  # no YouTube tab found; close nothing
+    if "arthur" in _foreground_title().lower():
+        return False
+    _hotkey(0x57)  # Ctrl+W once: current tab only
+    time.sleep(0.4)
+    return True
+
 def _brave_navigate(url):
     """Reuse existing non-Arthur Brave window/tab (Ctrl+L) instead of
     opening a new tab every time. Launch once only if none exists."""
@@ -1651,6 +1684,11 @@ def execute_browser(self, action):
                 _brave_url(_YT_URLS[op])
             elif op in _BRAVE_URLS:
                 _brave_url(_BRAVE_URLS[op])
+            elif op == "close_tab":
+                if not _close_one_tab(action.get("target", "")):
+                    self.speaker.say("Could not find that tab, partner. Nothing closed.")
+                    log.info("Executed browser: %s (no tab found)", action)
+                    return
             elif op == "close_all_tabs":
                 _brave_focus()
                 for _ in range(20):
@@ -1662,7 +1700,6 @@ def execute_browser(self, action):
                 if op == "new_tab": _hotkey(_vk_char("t"))
                 elif op == "new_window": _hotkey(_vk_char("n"))
                 elif op == "new_private_window": _combo(CTRL, SHIFT, _vk_char("n"))
-                elif op == "close_tab": _hotkey(0x57)  # Ctrl+W, tab only
                 elif op == "reopen_tab": _combo(CTRL, SHIFT, _vk_char("t"))
                 elif op == "next_tab": _combo(CTRL, VK["tab"])
                 elif op == "previous_tab": _combo(CTRL, SHIFT, VK["tab"])
@@ -1914,6 +1951,8 @@ class Coco:
             now = time.time()
             window = 10.0 if op in ("yt_fullscreen", "new_tab", "yt_play", "yt_pause",
                                      "yt_play_result", "yt_play_query", "fullscreen") else 4.0
+            if op == "close_tab":
+                window = 0.8  # closing tabs individually = repeat command per tab
             if now - self._last_exec.get(key, 0) < window:
                 log.info("Debounced duplicate browser op %s within %.0fs; skipped.", op, window)
                 return
@@ -2174,8 +2213,9 @@ class Coco:
                 self.speaker.say("All tabs, partner? Say Coco, yes, to confirm, or ignore me to cancel.")
                 self.pending_confirm = "close_all_tabs"
             else:
-                _hotkey(0x57)  # Ctrl+W: close current tab only, never the app
-                self.speaker.say("Tab closed, partner.")
+                ok = _close_one_tab(action.get("target", ""))
+                self.speaker.say("Tab closed, partner." if ok else
+                                 "Could not find that tab, partner. Nothing closed.")
         elif kind == "handoff":
             DATA.mkdir(parents=True, exist_ok=True)
             offline = not self.connectivity.is_online()
