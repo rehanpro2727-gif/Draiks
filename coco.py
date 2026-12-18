@@ -1385,8 +1385,13 @@ def _brave_focus(wait=1.8):
         return False
     _launch(path, args)
     time.sleep(wait)
+    # Activate the YouTube/normal Brave window, never the Arthur chat app window.
     subprocess.run(["powershell", "-NoProfile", "-Command",
-                    "$ws=New-Object -ComObject WScript.Shell; $ws.AppActivate('Brave') | Out-Null"],
+                    "$all=Get-Process brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }; "
+                    "$p=$all | Where-Object { $_.MainWindowTitle -match 'YouTube' } | Select-Object -First 1; "
+                    "if(-not $p){ $p=$all | Where-Object { $_.MainWindowTitle -notmatch 'Arthur' } | Select-Object -First 1 }; "
+                    "if($p){ Add-Type '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);' -Name F4 -Namespace Z4; "
+                    "[Z4.F4]::SetForegroundWindow($p.MainWindowHandle)|Out-Null }"],
                    capture_output=True, timeout=10)
     time.sleep(0.4)
     return True
@@ -1396,9 +1401,15 @@ def _brave_url(url, wait=2.0):
     time.sleep(wait)
 
 def _brave_click(fx, fy):
-    """Click at fraction of Brave window. Best-effort."""
+    """Click at fraction of Brave window. Best-effort.
+    Never target the Arthur chat app window: prefer a YouTube-titled Brave
+    window, else any Brave window that is not Arthur chat."""
     ps = ("Add-Type -AssemblyName System.Windows.Forms; "
-          "$p=Get-Process brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; "
+          "$all=Get-Process brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }; "
+          "$p=$all | Where-Object { $_.MainWindowTitle -match 'YouTube' } | Select-Object -First 1; "
+          "if(-not $p){ $p=$all | Where-Object { $_.MainWindowTitle -notmatch 'Arthur' } | Select-Object -First 1 }; "
+          "if($p){ Add-Type '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);' -Name F3 -Namespace Z3; "
+          "[Z3.F3]::SetForegroundWindow($p.MainWindowHandle)|Out-Null; Start-Sleep -Milliseconds 350 }; "
           "if($p){ Add-Type '[DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public struct RECT{public int L,T,R,B;}' -Name W3 -Namespace X3; "
           "$rect=New-Object X3.W3+RECT; [X3.W3]::GetWindowRect($p.MainWindowHandle,[ref]$rect)|Out-Null; "
           f"$x=[int]($rect.L+($rect.R-$rect.L)*{fx}); $y=[int]($rect.T+($rect.B-$rect.T)*{fy}); "
@@ -1496,9 +1507,27 @@ def execute_browser(self, action):
                 _brave_url("https://www.youtube.com/results?search_query=" +
                            urllib.parse.quote_plus(action.get("query", "")))
             elif op == "yt_play_query":
+                # sp=EgIQAQ== filters to Videos only: without it a channel
+                # card (e.g. MrBeast) is the first "result" and the click
+                # opens the channel page instead of playing anything.
                 _brave_url("https://www.youtube.com/results?search_query=" +
-                           urllib.parse.quote_plus(action.get("query", "")), wait=2.8)
-                _brave_click(0.36, 0.30)  # first result, best-effort
+                           urllib.parse.quote_plus(action.get("query", "")) +
+                           "&sp=EgIQAQ%3D%3D", wait=3.6)
+                _brave_click(0.72, 0.47)  # first video title (verified layout)
+                if action.get("fullscreen"):
+                    time.sleep(2.8); _key(_vk_char("f"))
+            elif op == "yt_play_result":
+                # Already on a results page: click the Nth video title.
+                _brave_focus(wait=0.8)
+                idx = int(action.get("index", 1))
+                if idx >= 3:
+                    for _ in range(idx - 2):
+                        _key(0x22); time.sleep(0.8)  # PgDn to reveal lower results
+                    _brave_click(0.72, 0.47)
+                else:
+                    _brave_click(0.72, 0.47 if idx == 1 else 0.94)
+                if action.get("fullscreen"):
+                    time.sleep(2.8); _key(_vk_char("f"))
             elif op == "brave_search":
                 _brave_url("https://www.google.com/search?q=" +
                            urllib.parse.quote_plus(action.get("query", "")))
@@ -1596,6 +1625,8 @@ def execute_browser(self, action):
             self.speaker.say(f"Searchin' YouTube for {action['query']}, partner.")
         elif op == "yt_play_query" and action.get("query"):
             self.speaker.say(f"Putin' on {action['query']} from YouTube, partner. Check it picked right.")
+        elif op == "yt_play_result":
+            self.speaker.say("Playin' that result, partner. Check it picked right.")
         elif op == "brave_search" and action.get("query"):
             self.speaker.say(f"Searchin' {action['query']} in Brave, partner.")
         elif op == "tab_number":

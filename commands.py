@@ -648,6 +648,20 @@ def parse_browser(c: str):
     m = re.match(r"(?:watch|put on)\s+(.+?)\s+on\s+youtube$", c)
     if m:
         return B("yt_play_query", query=m.group(1).strip())
+    # "play the first video [on fullscreen]" -> click that search result,
+    # NOT the player play-toggle (there is no player on a results page).
+    m = re.match(r"(?:play|watch|open|click)\s+(?:the\s+)?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+(?:video|result)(?:\s+(?:on\s+|in\s+)?full ?screen)?$", c)
+    if m:
+        idx = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3,
+               "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}[m.group(1)]
+        return B("yt_play_result", index=idx, fullscreen="full" in c)
+    # "play <title> video" / "play mrbeast's video" -> search + play first
+    # result. Generic "play the/this/that video" stays player toggle below.
+    m = re.match(r"(?:play|watch|put on)\s+(.+?)(?:'s)?\s+video(?:\s+(?:on\s+|in\s+)?full ?screen)?$", c)
+    if m:
+        q = re.sub(r"\s+s$", "", m.group(1).strip().strip(","))  # possessive 's
+        if q and q not in ("the", "this", "that", "a", "my", "next", "previous", "last"):
+            return B("yt_play_query", query=q, fullscreen="full" in c)
 
     # ---- YouTube pages / navigation ----
     if yt or vid or re.search(r"\b(subscriptions|watch later|liked videos|shorts)\b", c):
