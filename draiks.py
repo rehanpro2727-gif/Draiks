@@ -66,7 +66,7 @@ DEFAULT_CONFIG = {
     "connectivity_check_seconds": 12,
     "connectivity_fail_threshold": 2,
     "force_offline": False,
-    "heartbeat_seconds": 15,
+    "heartbeat_seconds": 25,  # +10s tolerance (Rehan, 2026-12-18)
     "pause_auto_resume_seconds": 1800,
 }
 
@@ -334,28 +334,35 @@ class Listener:
                 try:
                     chunk = self.q.get(timeout=0.5)
                 except queue.Empty:
+                    if self.last_audio_at and time.time() - self.last_audio_at > 25:
+                        log.warning("Mic callbacks stalled >25s; reopening input stream (self-heal).")
+                        break
                     continue
                 rms = float(np.sqrt(np.mean(chunk ** 2)) + 1e-9)
                 if not speaking:
-                    self.noise_floor = 0.95 * self.noise_floor + 0.05 * rms
+                    self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped: loud room must not desensitise (Wispr-like)
                     pre_roll.append(chunk)
-                    pre_roll = pre_roll[-15:]  # 450 ms pre-roll
-                    if rms > max(0.012, self.noise_floor * 3.5):
+                    pre_roll = pre_roll[-20:]  # 600 ms pre-roll: soft word onsets kept
+                    if rms > max(0.007, self.noise_floor * 2.6):  # sensitive trigger, Wispr-like soft speech
                         speaking, silence, voiced = True, 0.0, 0.03
                         current = list(pre_roll)
                 else:
                     current.append(chunk)
-                    if rms < max(0.008, self.noise_floor * 2.0):
+                    if rms < max(0.005, self.noise_floor * 1.6):
                         silence += 0.03
                     else:
                         silence = 0.0
                         voiced += 0.03
                     dur = len(current) * 0.03
-                    if silence >= 0.65 or dur >= 12:
+                    if silence >= 0.8 or dur >= 12:  # dont clip soft endings / pauses
                         audio = np.concatenate(current)
                         speaking, current = False, []
-                        if dur >= 0.5 and voiced >= 0.24:
+                        if dur >= 0.4 and voiced >= 0.18:  # short wake word still counts
                             yield audio
+        # Mic stream stalled and was closed above: reopen fresh stream
+        # instead of going silent until the 20-min watchdog fires.
+        time.sleep(1.0)
+        yield from self.utterances(timeout=timeout)
 
 
 # ---------------- STT ----------------
@@ -724,9 +731,9 @@ class Draiks:
             self.paused_since = 0.0
             log.info("Pause auto-resumed after %ds (watchdog policy: active at all times).",
                      int(self.cfg.get("pause_auto_resume_seconds", 1800)))
-        if now - self._last_heartbeat < float(self.cfg.get("heartbeat_seconds", 15)):
+        if now - self._last_heartbeat < float(self.cfg.get("heartbeat_seconds", 25)):
             return
-        if self.listener.last_audio_at and now - self.listener.last_audio_at > 10:
+        if self.listener.last_audio_at and now - self.listener.last_audio_at > 20:  # mic-dead timestamp +10s tolerance
             return  # mic stream dead: let heartbeat go stale for watchdog
         self._last_heartbeat = now
         try:

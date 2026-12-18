@@ -1,5 +1,5 @@
 # DraiksWatchdog: restart Draiks if missing, hung (stale heartbeat/log),
-# or paused too long. Run every 2 minutes by scheduled task DraiksWatchdog.
+# or paused too long. Run every 20 minutes (hidden, Rehan rule) by scheduled task DraiksWatchdog.
 # Rehan's rule: Draiks stays active at all times, never goes silent.
 param([switch]$DryRun)
 
@@ -28,7 +28,7 @@ if (-not $reason) {
             $hb = Get-Content $hbPath -Raw | ConvertFrom-Json
             $hbTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$hb.ts).LocalDateTime
             $hbAgeMin = ($now - $hbTime).TotalMinutes
-            if ($hbAgeMin -gt 5) { $reason = "heartbeat stale $([math]::Round($hbAgeMin,1)) min" }
+            if ($hbAgeMin -gt 5.17)  # 5 min + 10 s timestamp tolerance { $reason = "heartbeat stale $([math]::Round($hbAgeMin,1)) min" }
             elseif ($hb.paused -and $hb.paused_since) {
                 $pausedMin = ($now - [DateTimeOffset]::FromUnixTimeSeconds([long]$hb.paused_since).LocalDateTime).TotalMinutes
                 if ($pausedMin -gt 30) { $reason = "paused $([math]::Round($pausedMin,1)) min (>30, auto-clear)" }
