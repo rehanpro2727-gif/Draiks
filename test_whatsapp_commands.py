@@ -152,7 +152,7 @@ assert requires_internet(parse_command("zoom in whatsapp")) is False
 assert requires_internet(parse_command("close this chat")) is False
 # guards: must NOT be whatsapp
 guards=[("pause","pause"),("pause spotify","spotify"),("play daily mix 2","spotify"),
-("like this song","spotify"),("open queue","spotify"),("close all tabs in brave","close_tab"),
+("like this song","spotify"),("open queue","spotify"),("close all tabs in brave","browser"),
 ("open whatsapp","open_generic"),("close whatsapp","close_generic"),
 ("message tharsith on discord saying hi","send_message"),
 ("volume up","volume"),("mute","volume"),("what is resonance","dictate"),

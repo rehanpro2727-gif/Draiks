@@ -627,7 +627,7 @@ INITIAL_PROMPT = (
     "Coco, Rehan, Rithuu, Tharsith, Gay, Arthur, partner, open Spotify, play something good, "
     "next song, queue, playlist, shuffle, repeat, lyrics, open WhatsApp, message Rithuu on WhatsApp saying, "
     "archive chat, mute chat, pin chat, starred messages, voice note, video call, open Brave, open Claude, "
-    "open ChatGPT, open YouTube, ask Arthur, access for sure, delete for sure, volume up, volume down, "
+    "open ChatGPT, open YouTube, new tab, close tab, pause video, captions, fullscreen, theatre mode, "
     "what is the time, remind me, search Google for, are you online, thank you, good night."
 )
 
@@ -1368,6 +1368,249 @@ def execute_whatsapp(self, action):
         self.speaker.say(WHATSAPP_SPOKEN.get(op, "Done, partner."))
 
 
+# ---------------- Brave + YouTube automation ----------------
+# Exact: documented Brave/Chromium shortcuts (Ctrl+T/N/Shift+N/W/Shift+T/Tab,
+# Ctrl+1-9, Ctrl+L/D/Shift+O/H/J/F/P/S/R/Shift+R, Alt+Left/Right/Home, F11,
+# Ctrl+Shift+I, Ctrl+plus/minus/0) + brave:// internal pages + YouTube player
+# keys (k play/pause, j/l -/+10s, arrows -/+5s & volume, m mute, f fullscreen,
+# t theatre, i miniplayer, c captions, Shift+>/< speed, Shift+N next, 0 restart).
+# Best-effort UI (spoken reply flags it): tab right-click menu ops (pin/mute/
+# duplicate/group/split), YouTube like/subscribe/bell/share/save/comments/
+# quality/loop/autoplay/chapters/live-chat clicks, play-by-name first result.
+# Confirm-first: close all tabs, clear browsing data, unsubscribe. Even after
+# confirm, clear-data/unsubscribe final tap stays Rehan's (guidance page only).
+def _brave_focus(wait=1.8):
+    path, args = APPS["brave"]
+    if not Path(path).exists():
+        return False
+    _launch(path, args)
+    time.sleep(wait)
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "$ws=New-Object -ComObject WScript.Shell; $ws.AppActivate('Brave') | Out-Null"],
+                   capture_output=True, timeout=10)
+    time.sleep(0.4)
+    return True
+
+def _brave_url(url, wait=2.0):
+    _launch(APPS["brave"][0], [url])
+    time.sleep(wait)
+
+def _brave_click(fx, fy):
+    """Click at fraction of Brave window. Best-effort."""
+    ps = ("Add-Type -AssemblyName System.Windows.Forms; "
+          "$p=Get-Process brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; "
+          "if($p){ Add-Type '[DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public struct RECT{public int L,T,R,B;}' -Name W3 -Namespace X3; "
+          "$rect=New-Object X3.W3+RECT; [X3.W3]::GetWindowRect($p.MainWindowHandle,[ref]$rect)|Out-Null; "
+          f"$x=[int]($rect.L+($rect.R-$rect.L)*{fx}); $y=[int]($rect.T+($rect.B-$rect.T)*{fy}); "
+          "[System.Windows.Forms.Cursor]::Position=New-Object System.Drawing.Point($x,$y); "
+          "Add-Type '[DllImport(\"user32.dll\")] public static extern void mouse_event(int f,int x,int y,int d,int e);' -Name M3 -Namespace Y3; "
+          "[Y3.M3]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [Y3.M3]::mouse_event(4,0,0,0,0); 'clicked' }")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                       capture_output=True, text=True, timeout=20)
+    return "clicked" in (r.stdout or "")
+
+BROWSER_SPOKEN = {
+    "new_tab": "New tab, partner.", "new_window": "New Brave window, partner.",
+    "new_private_window": "Private window, partner. Nothin' saved there.",
+    "close_tab": "Tab closed, partner.", "reopen_tab": "Reopened that tab, partner.",
+    "next_tab": "Next tab, partner.", "previous_tab": "Previous tab, partner.",
+    "pin_tab": "Pin tab is in the tab right-click menu, partner. Right-click the tab and pick Pin.",
+    "unpin_tab": "Unpin is in the tab right-click menu, partner.",
+    "mute_tab": "Mute tab is in the tab right-click menu, partner. Pick Mute site there.",
+    "unmute_tab": "Unmute is in the tab right-click menu, partner.",
+    "duplicate_tab": "Duplicate is in the tab right-click menu, partner.",
+    "tab_group": "Tab groups live in the tab right-click menu, partner. Pick Add tab to group.",
+    "split_view": "Split view is in the tab right-click menu, partner, if your Brave build has it.",
+    "address_bar": "Address bar, partner. Type or say the site.",
+    "add_bookmark": "Bookmarked, partner. Name it in the pop-up if you want.",
+    "bookmarks": "Your bookmarks, partner.", "bookmark_manager": "Bookmark manager, partner.",
+    "history": "Brave history, partner.", "downloads": "Downloads, partner.",
+    "extensions": "Extensions, partner.", "brave_settings": "Brave settings, partner.",
+    "clear_data": "Clear-data page open, partner. Final clear tap is yours, I won't wipe blind.",
+    "profile": "Profile settings, partner.",
+    "sidebar": "Sidebar toggles from the toolbar icon, partner. Check the side edge.",
+    "reading_list": "Reading list is in the side panel, partner.",
+    "translate": "Translate is in the address-bar icon or right-click menu, partner.",
+    "screenshot": "Screenshot tool ready, partner. Drag over what you want captured.",
+    "devtools": "Developer tools, partner.", "find_in_page": "Find in page, partner.",
+    "print_page": "Print dialog, partner.", "save_page": "Save page dialog, partner.",
+    "reload": "Reloaded, partner.", "hard_reload": "Hard reloaded, partner. Fresh copy.",
+    "back": "Back, partner.", "forward": "Forward, partner.", "home": "Home page, partner.",
+    "fullscreen": "Fullscreen, partner. F11 again to leave.",
+    "zoom_in": "Zoomed in, partner.", "zoom_out": "Zoomed out, partner.",
+    "zoom_reset": "Zoom back to normal, partner.",
+    "yt_home": "YouTube home, partner.", "yt_trending": "Trending on YouTube, partner.",
+    "yt_subscriptions": "Your subscriptions, partner.", "yt_history": "Watch history, partner.",
+    "yt_library": "Your YouTube library, partner.", "yt_watch_later": "Watch Later, partner.",
+    "yt_liked": "Liked videos, partner.", "yt_shorts": "Shorts, partner. Say next short to scroll.",
+    "yt_pause": "Paused the video, partner.", "yt_play": "Playin' the video, partner.",
+    "yt_next_video": "Next video, partner.", "yt_previous_video": "Previous video, partner.",
+    "yt_restart": "From the start, partner.",
+    "yt_volume_up": "Video volume up, partner.", "yt_volume_down": "Video volume down, partner.",
+    "yt_mute": "Video muted, partner.", "yt_unmute": "Video unmuted, partner.",
+    "yt_fullscreen": "Video fullscreen, partner.", "yt_theatre": "Theatre mode, partner.",
+    "yt_miniplayer": "Miniplayer, partner.",
+    "yt_captions_on": "Captions on, partner.", "yt_captions_off": "Captions toggled, partner. Check the CC button.",
+    "yt_speed_up": "Speedin' the video up, partner.", "yt_speed_down": "Slowin' the video down, partner.",
+    "yt_quality": "Quality is in the player settings gear, partner. Pick your resolution there.",
+    "yt_like": "Tryin' the like button, partner. Check it lit up.",
+    "yt_dislike": "Tryin' the dislike button, partner.",
+    "yt_subscribe": "Tryin' subscribe, partner. Check the button changed.",
+    "yt_unsubscribe": "Unsubscribe needs your final tap, partner. I won't blind-tap that.",
+    "yt_bell": "Bell is beside Subscribe, partner. Pick All there.",
+    "yt_comments": "Comments, partner. Scrollin' down to them.",
+    "yt_share": "Share menu, partner. Copy link is in there.",
+    "yt_save_watch_later": "Save menu, partner. Tap Watch Later there.",
+    "yt_save_playlist": "Save menu, partner. Pick the playlist there.",
+    "yt_loop": "Loop is in the player right-click menu, partner.",
+    "yt_autoplay": "Autoplay toggle is at the player bottom, partner. Check its state.",
+    "yt_chapters": "Chapters are on the progress bar, partner. Hover to see them.",
+    "yt_live_chat": "Live chat is beside the player, partner.",
+}
+
+_YT_URLS = {
+    "yt_home": "https://www.youtube.com",
+    "yt_trending": "https://www.youtube.com/feed/trending",
+    "yt_subscriptions": "https://www.youtube.com/feed/subscriptions",
+    "yt_history": "https://www.youtube.com/feed/history",
+    "yt_library": "https://www.youtube.com/feed/library",
+    "yt_watch_later": "https://www.youtube.com/playlist?list=WL",
+    "yt_liked": "https://www.youtube.com/playlist?list=LL",
+    "yt_shorts": "https://www.youtube.com/shorts",
+}
+_BRAVE_URLS = {
+    "bookmarks": "brave://bookmarks", "bookmark_manager": "brave://bookmarks",
+    "history": "brave://history", "downloads": "brave://downloads",
+    "extensions": "brave://extensions", "brave_settings": "brave://settings",
+    "clear_data": "brave://settings/clearBrowserData",
+    "profile": "brave://settings/manageProfile",
+    "reading_list": "brave://bookmarks",
+}
+
+def execute_browser(self, action):
+    op = action["op"]
+    def _run():
+        try:
+            import urllib.parse
+            if op == "yt_search":
+                _brave_url("https://www.youtube.com/results?search_query=" +
+                           urllib.parse.quote_plus(action.get("query", "")))
+            elif op == "yt_play_query":
+                _brave_url("https://www.youtube.com/results?search_query=" +
+                           urllib.parse.quote_plus(action.get("query", "")), wait=2.8)
+                _brave_click(0.36, 0.30)  # first result, best-effort
+            elif op == "brave_search":
+                _brave_url("https://www.google.com/search?q=" +
+                           urllib.parse.quote_plus(action.get("query", "")))
+            elif op == "open_url":
+                q = action.get("query", "").replace(" dot ", ".").replace(" ", "")
+                _brave_url(q if q.startswith("http") else "https://" + q)
+            elif op in _YT_URLS:
+                _brave_url(_YT_URLS[op])
+            elif op in _BRAVE_URLS:
+                _brave_url(_BRAVE_URLS[op])
+            elif op == "close_all_tabs":
+                _brave_focus()
+                for _ in range(20):
+                    _hotkey(0x57); time.sleep(0.25)
+            elif op == "screenshot":
+                _combo(0x5B, SHIFT, _vk_char("s"))  # Win+Shift+S snip
+            else:
+                _brave_focus()
+                if op == "new_tab": _hotkey(_vk_char("t"))
+                elif op == "new_window": _hotkey(_vk_char("n"))
+                elif op == "new_private_window": _combo(CTRL, SHIFT, _vk_char("n"))
+                elif op == "close_tab": _hotkey(0x57)  # Ctrl+W, tab only
+                elif op == "reopen_tab": _combo(CTRL, SHIFT, _vk_char("t"))
+                elif op == "next_tab": _combo(CTRL, VK["tab"])
+                elif op == "previous_tab": _combo(CTRL, SHIFT, VK["tab"])
+                elif op == "tab_number": _combo(CTRL, _vk_char(str(action.get("number", 1))))
+                elif op == "address_bar": _combo(CTRL, _vk_char("l"))
+                elif op == "add_bookmark": _combo(CTRL, _vk_char("d"))
+                elif op == "devtools": _combo(CTRL, SHIFT, _vk_char("i"))
+                elif op == "find_in_page":
+                    _combo(CTRL, _vk_char("f")); time.sleep(0.6)
+                    if action.get("query"):
+                        _paste(action["query"])
+                elif op == "print_page": _combo(CTRL, _vk_char("p"))
+                elif op == "save_page": _combo(CTRL, _vk_char("s"))
+                elif op == "reload": _combo(CTRL, _vk_char("r"))
+                elif op == "hard_reload": _combo(CTRL, SHIFT, _vk_char("r"))
+                elif op == "back": _combo(ALT, VK["left"])
+                elif op == "forward": _combo(ALT, VK["right"])
+                elif op == "home": _combo(ALT, 0x24)  # Alt+Home
+                elif op == "fullscreen": _key(VK["f11"])
+                elif op == "zoom_in": _combo(CTRL, 0xBB)
+                elif op == "zoom_out": _combo(CTRL, 0xBD)
+                elif op == "zoom_reset": _combo(CTRL, _vk_char("0"))
+                elif op in ("pin_tab", "unpin_tab", "mute_tab", "unmute_tab",
+                            "duplicate_tab", "tab_group", "split_view",
+                            "sidebar", "translate"):
+                    pass  # guidance only, spoken reply explains the menu
+                # --- YouTube player keys (player must have focus) ---
+                elif op in ("yt_pause", "yt_play"): _key(_vk_char("k"))
+                elif op == "yt_next_video": _combo(SHIFT, _vk_char("n"))
+                elif op == "yt_previous_video": _combo(ALT, VK["left"])
+                elif op == "yt_seek_forward":
+                    n = int(action.get("seconds", 10))
+                    for _ in range(max(1, round(n / 10))):
+                        _key(_vk_char("l")); time.sleep(0.15)
+                elif op == "yt_seek_back":
+                    n = int(action.get("seconds", 10))
+                    for _ in range(max(1, round(n / 10))):
+                        _key(_vk_char("j")); time.sleep(0.15)
+                elif op == "yt_restart": _key(_vk_char("0"))
+                elif op == "yt_volume_up":
+                    for _ in range(4): _key(VK["up"]); time.sleep(0.1)
+                elif op == "yt_volume_down":
+                    for _ in range(4): _key(VK["down"]); time.sleep(0.1)
+                elif op in ("yt_mute", "yt_unmute"): _key(_vk_char("m"))
+                elif op == "yt_fullscreen": _key(_vk_char("f"))
+                elif op == "yt_theatre": _key(_vk_char("t"))
+                elif op == "yt_miniplayer": _key(_vk_char("i"))
+                elif op in ("yt_captions_on", "yt_captions_off"): _key(_vk_char("c"))
+                elif op == "yt_speed_up": _combo(SHIFT, 0xBE)   # Shift+>
+                elif op == "yt_speed_down": _combo(SHIFT, 0xBC)  # Shift+<
+                elif op == "yt_speed_set":
+                    steps = {"0 25": -3, "0 5": -2, "half": -2, "1": 0, "normal": 0,
+                             "1 25": 1, "1 5": 2, "1 75": 3, "2": 4, "double": 4}
+                    n = steps.get(str(action.get("speed", "1")), 0)
+                    for _ in range(abs(n)):
+                        _combo(SHIFT, 0xBE if n > 0 else 0xBC); time.sleep(0.2)
+                elif op == "yt_comments":
+                    for _ in range(6): _key(0x22); time.sleep(0.25)  # PgDn
+                elif op == "yt_like": _brave_click(0.115, 0.875)
+                elif op == "yt_dislike": _brave_click(0.155, 0.875)
+                elif op in ("yt_subscribe", "yt_unsubscribe"): _brave_click(0.885, 0.815)
+                elif op == "yt_bell": _brave_click(0.925, 0.815)
+                elif op == "yt_share": _brave_click(0.265, 0.875)
+                elif op in ("yt_save_watch_later", "yt_save_playlist"): _brave_click(0.335, 0.875)
+                elif op in ("yt_quality", "yt_loop", "yt_autoplay", "yt_chapters", "yt_live_chat"):
+                    pass  # guidance only
+            log.info("Executed browser: %s", action)
+        except Exception as e:
+            log.warning("browser %s failed: %s", op, e)
+            self.speaker.say("Hit a snag with Brave, partner. Check the screen.")
+            return
+        if op == "yt_search" and action.get("query"):
+            self.speaker.say(f"Searchin' YouTube for {action['query']}, partner.")
+        elif op == "yt_play_query" and action.get("query"):
+            self.speaker.say(f"Putin' on {action['query']} from YouTube, partner. Check it picked right.")
+        elif op == "brave_search" and action.get("query"):
+            self.speaker.say(f"Searchin' {action['query']} in Brave, partner.")
+        elif op == "tab_number":
+            self.speaker.say(f"Tab {action.get('number', 1)}, partner.")
+        elif op in ("yt_seek_forward", "yt_seek_back"):
+            self.speaker.say(f"{'Forward' if op == 'yt_seek_forward' else 'Back'} "
+                             f"{action.get('seconds', 10)} seconds, partner.")
+        elif op == "close_all_tabs":
+            self.speaker.say("Tabs closed, partner.")
+        else:
+            self.speaker.say(BROWSER_SPOKEN.get(op, "Done, partner."))
+    threading.Thread(target=_run, daemon=True).start()
+
+
+
 class Coco:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1741,6 +1984,13 @@ class Coco:
                                  "Say Coco, yes, to confirm, or ignore me to cancel.")
             else:
                 execute_whatsapp(self, action)
+        elif kind == "browser":
+            if action.get("confirm") and not action.get("confirmed"):
+                self.pending_confirm = ("browser", action)
+                self.speaker.say(f"{action['op'].replace('_', ' ')}, partner? "
+                                 "Say Coco, yes, to confirm, or ignore me to cancel.")
+            else:
+                execute_browser(self, action)
         elif kind == "spotify":
             execute_spotify(self, action)
         elif kind == "media":
@@ -1842,7 +2092,7 @@ class Coco:
                     else:
                         self.speaker.say("Alright, that C drive stays locked, partner.")
                 return False
-            if isinstance(pending, tuple) and pending[0] == "whatsapp":
+            if isinstance(pending, tuple) and pending[0] in ("whatsapp", "browser"):
                 if "yes" in cmd or "confirm" in cmd:
                     act = dict(pending[1]); act["confirmed"] = True
                     self.execute(act, cmd)
@@ -1851,7 +2101,7 @@ class Coco:
                     if action["action"] not in ("handoff", "confirm_access", "none"):
                         self.execute(action, cmd)
                     else:
-                        self.speaker.say("Alright, cancelled that WhatsApp action, partner.")
+                        self.speaker.say(f"Alright, cancelled that {pending[0]} action, partner.")
                 return False
             kind = pending
             if "yes" in cmd or "confirm" in cmd:
@@ -1993,6 +2243,10 @@ def self_test(full=False):
         ("Coco message gay on whatsapp saying hi", "whatsapp"),
         ("Coco open whatsapp settings", "whatsapp"),
         ("Coco open whatsapp", "open_generic"),
+        ("Coco pause video", "browser"), ("Coco new tab", "browser"),
+        ("Coco close tab", "browser"), ("Coco open brave settings", "browser"),
+        ("Coco search lofi on youtube", "browser"),
+        ("Coco captions on", "browser"), ("Coco next video", "browser"),
     ]
     for text, expected in cases:
         cmd = extract_command(text)

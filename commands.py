@@ -74,6 +74,10 @@ WORD_FIXES = {
     "whats app": "whatsapp", "whatsappp": "whatsapp", "archieve": "archive",
     "stared messages": "starred messages", "disapearing": "disappearing",
     "broad cast": "broadcast", "voice massage": "voice message",
+    "book mark": "bookmark", "down loads": "downloads", "extenshuns": "extensions",
+    "capshuns": "captions", "sub titles": "subtitles", "theater": "theatre",
+    "privet": "private", "in cognito": "incognito", "full screen": "fullscreen",
+    "mini player": "miniplayer", "watch latter": "watch later", "sub scribe": "subscribe",
 }
 
 
@@ -613,6 +617,249 @@ def parse_whatsapp(c: str):
 
 
 
+# ---------------- Brave + YouTube minute commands (elite) ----------------
+# Returns {"action":"browser","op":..., ...} or None. Fires only on Brave/
+# YouTube/video/tab/browser context or unambiguous browser phrases, so
+# Spotify/WhatsApp/media/timer/question routing never hijack. Destructive
+# ops (close all tabs, clear data, unsubscribe) carry confirm=True.
+def parse_browser(c: str):
+    def B(op, **kw):
+        d = {"action": "browser", "op": op}; d.update(kw); return d
+    brave = bool(re.search(r"\b(brave|browser)\b", c))
+    yt = "youtube" in c
+    vid = bool(re.search(r"\b(video|videos|shorts|stream|livestream)\b", c))
+    tab = bool(re.search(r"\btabs?\b", c))
+    if re.search(r"\b(spotify|whatsapp|discord)\b", c) and not (brave or yt):
+        return None
+    if c in ("open brave", "close brave", "launch brave", "open youtube",
+             "close youtube", "open browser", "close browser"):
+        return None  # generic open/close app handling owns these
+
+    # ---- YouTube search / play by name ----
+    m = re.match(r"(?:search|find|look for)\s+(?:for\s+)?(.+?)\s+on\s+youtube$", c)
+    if m and m.group(1).strip():
+        return B("yt_search", query=m.group(1).strip())
+    m = re.match(r"(?:youtube\s+)?search\s+(?:youtube\s+)?(?:for\s+)?(.+)$", c)
+    if yt and m and m.group(1).strip() not in ("youtube", ""):
+        return B("yt_search", query=m.group(1).strip())
+    m = re.match(r"play\s+(.+?)\s+on\s+youtube$", c)
+    if m:
+        return B("yt_play_query", query=m.group(1).strip())
+    m = re.match(r"(?:watch|put on)\s+(.+?)\s+on\s+youtube$", c)
+    if m:
+        return B("yt_play_query", query=m.group(1).strip())
+
+    # ---- YouTube pages / navigation ----
+    if yt or vid or re.search(r"\b(subscriptions|watch later|liked videos|shorts)\b", c):
+        pages = [
+            (r"\b(subscriptions|subscribed channels)\b", "yt_subscriptions"),
+            (r"\bwatch history\b|\byoutube history\b", "yt_history"),
+            (r"\bwatch later\b", "yt_watch_later"),
+            (r"\b(liked videos|liked)\b", "yt_liked"),
+            (r"\b(trending|explore)\b", "yt_trending"),
+            (r"\b(shorts)\b", "yt_shorts"),
+            (r"\b(library|your videos|playlists)\b", "yt_library"),
+            (r"\b(youtube home|home page|home)\b", "yt_home"),
+        ]
+        for pat, op in pages:
+            if re.search(r"\b(open|show|go to|view|check)\b", c) and re.search(pat, c):
+                return B(op)
+
+    # ---- YouTube transport (video/youtube context or unambiguous) ----
+    if yt or vid or re.search(r"\b(captions|subtitles|theatre|theater|autoplay|chapters|live chat)\b", c):
+        if re.search(r"\b(pause|stop)\b.*\b(video|youtube|shorts|stream)\b", c) or c in ("pause video", "pause youtube"):
+            return B("yt_pause")
+        if re.search(r"\b(play|resume|unpause|continue)\b.*\b(video|youtube|shorts|stream)\b", c):
+            return B("yt_play")
+        if (re.search(r"\b(next|skip)\b.*\b(video|short)\b", c) and not re.search(r"\b(forward|ahead|back)\b", c)) or c == "next video":
+            return B("yt_next_video")
+        if re.search(r"\b(previous|prev|last)\b.*\b(video|short)\b", c):
+            return B("yt_previous_video")
+        m = re.search(r"\b(?:seek|skip|jump|go|forward)\s*(?:forward|ahead)?\s*(\d+)?\s*(?:seconds|second|sec)?\b", c)
+        if re.search(r"\b(seek|skip|jump|go)\b.*\b(forward|ahead)\b", c) or re.match(r"forward\s+\d+", c):
+            n = int(m.group(1)) if m and m.group(1) else 10
+            return B("yt_seek_forward", seconds=n)
+        m = re.search(r"\b(?:seek|skip|jump|go|rewind)\s*(?:back|backward|backwards)?\s*(\d+)?\s*(?:seconds|second|sec)?\b", c)
+        if re.search(r"\b(seek|skip|jump|go|rewind)\b.*\b(back|backward|backwards)\b", c) or re.match(r"(rewind|back)\s+\d+", c) or re.search(r"\brewind\b", c):
+            n = int(m.group(1)) if m and m.group(1) else 10
+            return B("yt_seek_back", seconds=n)
+        if re.search(r"\b(restart|replay|start over|from the (start|beginning))\b", c):
+            return B("yt_restart")
+        if re.search(r"\b(volume up|louder|turn (it|the video) up)\b", c):
+            return B("yt_volume_up")
+        if re.search(r"\b(volume down|quieter|turn (it|the video) down)\b", c):
+            return B("yt_volume_down")
+        if re.search(r"\bunmute\b", c):
+            return B("yt_unmute")
+        if re.search(r"\bmute\b", c) and not tab:
+            return B("yt_mute")
+        if re.search(r"\b(full ?screen|expand video|maximize video)\b", c):
+            return B("yt_fullscreen")
+        if re.search(r"\b(theatre|theater) mode\b|\btheatre\b|\btheater\b", c):
+            return B("yt_theatre")
+        if re.search(r"\b(mini ?player|picture in picture|pop ?out)\b", c):
+            return B("yt_miniplayer")
+        if re.search(r"\b(captions|subtitles|cc)\b.*\b(off|disable|hide|no)\b", c) or re.search(r"\b(turn off|disable|hide)\b.*\b(captions|subtitles)\b", c):
+            return B("yt_captions_off")
+        if re.search(r"\b(captions|subtitles|cc)\b", c):
+            return B("yt_captions_on")
+        if re.search(r"\b(speed up|faster|increase speed|playback speed up)\b", c):
+            return B("yt_speed_up")
+        if re.search(r"\b(slow down|slower|decrease speed|playback speed down)\b", c):
+            return B("yt_speed_down")
+        m = re.search(r"\b(?:playback\s+)?speed\s+(?:to\s+)?(0 25|0 5|1|1 25|1 5|1 75|2|half|double|normal)\b", c)
+        if m:
+            return B("yt_speed_set", speed=m.group(1))
+        if re.search(r"\b(quality|resolution|1080p|720p|480p|360p|4k|hd)\b", c):
+            return B("yt_quality")
+        if re.search(r"\b(loop|repeat this video|repeat video)\b", c):
+            return B("yt_loop")
+        if re.search(r"\bautoplay\b", c):
+            return B("yt_autoplay")
+        if re.search(r"\b(chapters|chapter list)\b", c):
+            return B("yt_chapters")
+        if re.search(r"\b(live chat|open chat|show chat)\b", c):
+            return B("yt_live_chat")
+
+    # ---- YouTube social / save (confirm unsubscribe) ----
+    if yt or vid or "channel" in c or re.search(r"\b(bell|comments|watch later)\b", c):
+        if re.search(r"\bunsubscribe\b", c):
+            return B("yt_unsubscribe", confirm=True)
+        if re.search(r"\bsubscribe\b", c):
+            return B("yt_subscribe")
+        if re.search(r"\b(bell|notifications? bell|ring the bell|all notifications)\b", c):
+            return B("yt_bell")
+        if re.search(r"\bdislike\b", c):
+            return B("yt_dislike")
+        if re.search(r"\b(like|thumbs up)\b.*\b(video|short|this|it)\b", c) or c in ("like video", "like this video"):
+            return B("yt_like")
+        if re.search(r"\b(scroll|show|open|read)\b.*\bcomments?\b", c) or c == "comments":
+            return B("yt_comments")
+        if re.search(r"\b(share|copy link|copy video link|share this video)\b", c):
+            return B("yt_share")
+        if re.search(r"\b(save|add)\b.*\bwatch later\b", c):
+            return B("yt_save_watch_later")
+        m = re.match(r"(?:save|add)\s+(?:this|it|the video|this video)\s+to\s+(?:my\s+)?(?:playlist\s+)?(.+?)(?:\s+playlist)?$", c)
+        if m and "watch later" not in c:
+            return B("yt_save_playlist", name=m.group(1).strip())
+        if re.search(r"\b(save|add)\b.*\b(playlist|library)\b", c):
+            return B("yt_save_playlist", name="")
+        if re.search(r"\b(next|scroll|swipe)\b.*\bshort\b", c):
+            return B("yt_next_video")
+
+    # ---- Brave tabs / windows ----
+    if re.search(r"\b(close|quit)\b.*\ball\b.*\btabs?\b", c) or c == "close all tabs":
+        return B("close_all_tabs", confirm=True)
+    if re.search(r"\bclose\b.*\b(this\s+|current\s+)?tab\b", c) or c == "close tab":
+        return B("close_tab")
+    if re.search(r"\b(new|open a|open)\b.*\bprivate\b.*\b(window|tab)?\b", c) or re.search(r"\b(private window|incognito|private tab|private browsing)\b", c):
+        return B("new_private_window")
+    if re.search(r"\b(new|open a|open another)\b.*\bwindow\b", c) or c == "new window":
+        return B("new_window")
+    if re.search(r"\b(new|open a|open another|another)\b.*\btab\b", c) or c in ("new tab", "open tab"):
+        return B("new_tab")
+    if re.search(r"\b(reopen|restore|bring back)\b.*\b(closed\s+)?tab\b", c):
+        return B("reopen_tab")
+    if re.search(r"\b(next|right)\s+tab\b|\btab\s+(next|right)\b|\bswitch tab\b", c):
+        return B("next_tab")
+    if re.search(r"\b(previous|prev|left)\s+tab\b|\btab\s+(previous|left)\b", c):
+        return B("previous_tab")
+    if c in ("last tab", "go to last tab"):
+        return B("tab_number", number=9)
+    m = re.search(r"\b(?:go to|open|switch to)?\s*tab\s+(1|2|3|4|5|6|7|8|9|one|two|three|four|five|six|seven|eight|nine|last)\b", c)
+    if m:
+        words = {"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"last":9}
+        n = words.get(m.group(1), None) or int(m.group(1))
+        return B("tab_number", number=n)
+    if re.search(r"\bunpin\b.*\btab\b", c):
+        return B("unpin_tab")
+    if re.search(r"\bpin\b.*\btab\b", c):
+        return B("pin_tab")
+    if re.search(r"\bunmute\b.*\btab\b", c):
+        return B("unmute_tab")
+    if re.search(r"\bmute\b.*\btab\b", c):
+        return B("mute_tab")
+    if re.search(r"\bduplicate\b.*\btab\b", c):
+        return B("duplicate_tab")
+    if re.search(r"\b(tab group|group (this|the) tab|group tabs)\b", c):
+        return B("tab_group")
+    if re.search(r"\bsplit (view|screen)\b|\bsplit\b.*\btabs?\b", c):
+        return B("split_view")
+
+    if re.search(r"\b(clear|delete)\b.*\b(browsing data|browser data|cache|cookies)\b", c):
+        return B("clear_data", confirm=True)
+    # ---- Brave navigation / page ----
+    if brave or tab or re.search(r"\b(address bar|bookmark|bookmarks|history|downloads|extensions|find in page|reading list|devtools|developer tools|sidebar|side panel|translate|screenshot|inspect element)\b", c):
+        if re.search(r"\b(address bar|url bar|omnibox|go to address|type address)\b", c):
+            return B("address_bar")
+        m = re.match(r"(?:go to|open|visit)\s+(.+?)(?:\s+in\s+brave)?$", c)
+        if brave and m and re.search(r"\b(com|in|org|net|io|ai|co)\b", m.group(1)):
+            return B("open_url", query=m.group(1).strip())
+        if re.search(r"\b(bookmark this|add bookmark|bookmark page|save this page to bookmarks)\b", c):
+            return B("add_bookmark")
+        if re.search(r"\b(bookmark manager|manage bookmarks|all bookmarks)\b", c):
+            return B("bookmark_manager")
+        if re.search(r"\b(open|show|view|check)\b.*\bbookmarks?\b", c) or c == "bookmarks":
+            return B("bookmarks")
+        if re.search(r"\b(clear|delete)\b.*\b(browsing data|history|cache|cookies|data)\b", c):
+            return B("clear_data", confirm=True)
+        if re.search(r"\b(open|show|view|check)\b.*\bhistory\b", c) or c in ("history", "brave history", "browser history"):
+            return B("history")
+        if re.search(r"\b(open|show|view|check)\b.*\bdownloads?\b", c) or c in ("downloads", "brave downloads"):
+            return B("downloads")
+        if re.search(r"\b(open|show|manage)\b.*\bextensions?\b", c) or c in ("extensions", "brave extensions"):
+            return B("extensions")
+        if re.search(r"\b(brave|browser)\b.*\b(settings|preferences)\b", c) or re.search(r"\b(open|show)\b.*\b(brave|browser) settings\b", c):
+            return B("brave_settings")
+        if re.search(r"\b(profile|manage profile|switch profile)\b", c) and brave:
+            return B("profile")
+        if re.search(r"\b(sidebar|side panel)\b", c):
+            return B("sidebar")
+        if re.search(r"\breading list\b", c):
+            return B("reading_list")
+        if re.search(r"\btranslate\b.*\b(page|this|site)?\b", c):
+            return B("translate")
+        if re.search(r"\b(screenshot|screen shot|capture page)\b", c):
+            return B("screenshot")
+        if re.search(r"\b(devtools|developer tools|inspect element|inspect page|console)\b", c):
+            return B("devtools")
+    if re.search(r"\b(find in page|find on page|search in page|search this page)\b", c):
+        m = re.search(r"\bfind\s+(.+?)\s+in\s+(?:this\s+)?page$", c)
+        return B("find_in_page", query=m.group(1).strip() if m else "")
+    m = re.match(r"find\s+(.+?)\s+in\s+(?:this\s+)?page$", c)
+    if m:
+        return B("find_in_page", query=m.group(1).strip())
+    if re.search(r"\bprint\b.*\b(page|this|brave|browser)?\b", c) and (brave or "page" in c):
+        return B("print_page")
+    if re.search(r"\bsave\b.*\b(page|webpage|this page)\b", c):
+        return B("save_page")
+    if re.search(r"\b(hard reload|hard refresh|force reload)\b", c):
+        return B("hard_reload")
+    if re.search(r"\b(reload|refresh)\b.*\b(page|tab|brave|browser|youtube|video)?\b", c) and (brave or yt or "page" in c or "tab" in c or c in ("reload", "refresh", "reload page", "refresh page")):
+        return B("reload")
+    if re.search(r"\b(go back|back)\b.*\b(brave|browser|page|youtube)?\b", c) and (brave or yt or c in ("go back", "browser back", "brave back")):
+        return B("back")
+    if re.search(r"\b(go forward|forward)\b.*\b(brave|browser|page)?\b", c) and (brave or c in ("go forward", "browser forward")):
+        return B("forward")
+    if re.search(r"\b(home page|go home|browser home|brave home)\b", c) and not yt:
+        return B("home")
+    if re.search(r"\b(full ?screen)\b", c) and brave:
+        return B("fullscreen")
+    if re.search(r"\bzoom\s+in\b|\bbigger\b.*\b(page|brave|browser)\b", c) and (brave or "page" in c or c == "zoom in"):
+        return B("zoom_in")
+    if re.search(r"\bzoom\s+out\b|\bsmaller\b.*\b(page|brave|browser)\b", c) and (brave or "page" in c or c == "zoom out"):
+        return B("zoom_out")
+    if re.search(r"\b(zoom reset|reset zoom|normal zoom|zoom 100)\b", c):
+        return B("zoom_reset")
+    if brave and re.search(r"\bsearch\b", c):
+        q = re.sub(r".*?\bsearch\b\s*(?:for\s+)?", "", c)
+        q = re.sub(r"\s+in\s+brave$", "", q).strip()
+        if q and q != "brave":
+            return B("brave_search", query=q)
+    return None
+
+
+
 def parse_command(cmd: str) -> dict:
     """Map a command string to an action dict. Unknown -> {'action': 'handoff'}."""
     c = fix_words(normalise(cmd))
@@ -639,6 +886,10 @@ def parse_command(cmd: str) -> dict:
     _wa = parse_whatsapp(c)
     if _wa:
         return _wa
+    # Brave/YouTube before Spotify: 'pause video', 'brave settings' must not hijack.
+    _browser = parse_browser(c)
+    if _browser:
+        return _browser
     # Spotify minute commands (50-60) before generic media/pause handling.
     _spot = parse_spotify(c)
     if _spot:
@@ -842,6 +1093,22 @@ ONLINE_SPOTIFY_OPS = {"search", "play_query", "add_to_queue", "add_to_playlist",
 # need internet (messaging, calls, status, chat management sync, settings sync).
 LOCAL_WHATSAPP_OPS = {"zoom_in", "zoom_out", "zoom_reset", "shortcuts_help",
                       "close_chat", "chat_next", "chat_previous", "scroll_up", "scroll_down"}
+# Browser ops that are pure local UI; YouTube/pages/search need internet.
+LOCAL_BROWSER_OPS = {"new_tab", "new_window", "new_private_window", "close_tab",
+                     "close_all_tabs", "reopen_tab", "next_tab", "previous_tab",
+                     "tab_number", "pin_tab", "unpin_tab", "mute_tab", "unmute_tab",
+                     "duplicate_tab", "tab_group", "split_view", "address_bar",
+                     "add_bookmark", "bookmark_manager", "bookmarks", "history",
+                     "downloads", "extensions", "brave_settings", "clear_data",
+                     "profile", "sidebar", "reading_list", "devtools", "find_in_page",
+                     "print_page", "save_page", "reload", "hard_reload", "back",
+                     "forward", "home", "fullscreen", "zoom_in", "zoom_out",
+                     "zoom_reset", "screenshot", "yt_pause", "yt_play",
+                     "yt_seek_forward", "yt_seek_back", "yt_restart",
+                     "yt_volume_up", "yt_volume_down", "yt_mute", "yt_unmute",
+                     "yt_fullscreen", "yt_theatre", "yt_miniplayer",
+                     "yt_captions_on", "yt_captions_off", "yt_speed_up",
+                     "yt_speed_down", "yt_speed_set", "yt_loop", "yt_autoplay"}
 
 # open_generic targets that are actually websites in Brave (mirror of SITES
 # in coco.py); opening these needs internet, opening local apps does not.
@@ -862,6 +1129,8 @@ def requires_internet(action: dict, site_targets=None) -> bool:
         return action.get("op") in ONLINE_SPOTIFY_OPS
     if kind == "whatsapp":
         return action.get("op") not in LOCAL_WHATSAPP_OPS
+    if kind == "browser":
+        return action.get("op") not in LOCAL_BROWSER_OPS
     if kind == "open_app" and action.get("app") == "arthur":
         return True  # Arthur chat is a web app in Brave
     if kind == "open_generic":
@@ -879,6 +1148,8 @@ def offline_blocked_reply(action: dict) -> str:
         return "We're offline, partner. That site won't load. Local apps and files still work."
     if kind == "whatsapp":
         return "We're offline, partner. WhatsApp needs internet for that. Local apps and files still work."
+    if kind == "browser":
+        return "We're offline, partner. YouTube needs internet for that. Tabs and local pages still work."
     if kind == "send_message":
         app = action.get("app", "that app")
         return f"We're offline, partner. Can't send on {app} till the internet's back."
