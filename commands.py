@@ -70,6 +70,8 @@ WORD_FIXES = {
     "off line": "offline", "on line": "online", "off-line": "offline",
     "refine his tears": "refine his ears", "refine tears": "refine ears",
     "rithoo": "rithu", "rehaan": "rehan", "mohamed": "mohammed",
+    "cue": "queue", "play list": "playlist", "spotfy": "spotify",
+    "shuffel": "shuffle", "lyriks": "lyrics", "pod cast": "podcast",
 }
 
 
@@ -127,6 +129,212 @@ def clean_search_query(q: str) -> str:
     return q.strip()
 
 
+# ---------------- Spotify minute commands (50-60) ----------------
+# Returns {"action":"spotify","op":..., ...} or None. Precise: only fires on
+# Spotify/music/song/track/playlist/podcast context or unambiguous phrases,
+# so generic commands (pause listening, close tab, message...) never hijack.
+def parse_spotify(c: str):
+    def S(op, **kw):
+        d = {"action": "spotify", "op": op}; d.update(kw); return d
+    # strip trailing context once for query extraction
+    ctx = bool(re.search(r"\b(spotify|music|song|songs|track|playlist|podcast|album|artist|lyrics|queue|shuffle|repeat)\b", c))
+
+    # --- PRO variants: natural phrasing + context + settings ---
+    if re.search(r"\b(who sings this|who is this artist|what song is this|what is playing|song name)\b", c):
+        return S("now_playing")
+    if re.search(r"\b(more like this|similar songs|song radio|radio from this song)\b", c):
+        return S("radio_song")
+    if re.search(r"\b(artist radio|radio from this artist)\b", c):
+        return S("radio_artist")
+    if re.search(r"\b(smart shuffle|enhance playlist|enhance)\b", c) and ctx:
+        return S("smart_shuffle")
+    if re.search(r"\b(ai dj|spotify dj|play dj|start dj)\b", c):
+        return S("play_query", query="DJ", kind="playlist")
+    if re.search(r"\b(ai playlist|create ai playlist)\b", c):
+        return S("ai_playlist")
+    m = re.match(r"(?:play|open)\s+(?:my\s+)?blend(?:\s+with\s+(.+))?$", c)
+    if m:
+        return S("blend", query=(m.group(1) or "").strip())
+    m = re.search(r"\bsleep timer\s+(\d+)\s*(minute|minutes|min|hour|hours)\b", c)
+    if m:
+        n=int(m.group(1)); secs=n*3600 if m.group(2).startswith("hour") else n*60
+        return S("sleep_timer", seconds=secs)
+    settings_ops = [
+        (r"\bequalizer\b", "equalizer"), (r"\bprivate session\b", "private_session"),
+        (r"\bexplicit (content )?(filter|toggle)\b", "explicit_filter"),
+        (r"\bcrossfade\b", "crossfade"), (r"\bgapless\b", "gapless"),
+        (r"\bdownload quality\b", "download_quality"), (r"\baudio quality\b", "audio_quality"),
+        (r"\bnormalize volume\b", "normalize"), (r"\bautoplay\b", "autoplay_setting"),
+    ]
+    for pat, op in settings_ops:
+        if re.search(pat, c):
+            return S(op)
+    m = re.match(r"(?:put on|throw on|play me)\s+(?:some\s+)?(.+?)(?:\s+on\s+spotify)?$", c)
+    if m and m.group(1).strip() not in ("music", "something"):
+        return S("play_query", query=m.group(1).strip(), kind="track")
+    m = re.match(r"queue up\s+(.+)$", c)
+    if m:
+        return S("add_to_queue", query=m.group(1).strip())
+    if re.search(r"\bsave this to my playlist\b", c):
+        return S("add_to_playlist", name="")
+    if re.search(r"\bskip this( song| track)?\b", c):
+        return S("next")
+    if re.search(r"\bturn it up\b", c):
+        return S("volume_up")
+    if re.search(r"\bturn it down\b", c):
+        return S("volume_down")
+    if re.search(r"\b(this song|current track) (lyrics)\b", c):
+        return S("lyrics")
+    # --- search / play by name (before generic play) ---
+    m = re.match(r"(?:search|find|look for)\s+(?:for\s+)?(.+?)(?:\s+on\s+spotify)?$", c)
+    if m and ("spotify" in c or re.search(r"\b(song|music|artist|album|playlist|podcast)\b", c)):
+        q = re.sub(r"^(song|music|artist|album|playlist|podcast)\s+", "", m.group(1).strip())
+        kind = "podcast" if "podcast" in c else "artist" if "artist" in c else "album" if "album" in c else "playlist" if "playlist" in c else "track"
+        if q:
+            return S("search", query=q, kind=kind)
+    m = re.match(r"play\s+(?:the\s+)?(song|track|artist|album|playlist|podcast|audiobook)\s+(.+?)(?:\s+on\s+spotify)?$", c)
+    if m and m.group(2).strip() not in ("something", "music"):
+        return S("play_query", query=m.group(2).strip(), kind=m.group(1))
+    m = re.match(r"play\s+(.+?)\s+by\s+(.+?)(?:\s+on\s+spotify)?$", c)
+    if m:
+        return S("play_query", query=f"{m.group(1).strip()} {m.group(2).strip()}", kind="track")
+    # --- curated playlists ---
+    m = re.search(r"\bdaily mix\s*(\d)?\b", c)
+    if m and re.search(r"\b(play|open|put on|start)\b", c):
+        return S("play_query", query=f"Daily Mix {m.group(1) or '1'}", kind="playlist")
+    if re.search(r"\bdiscover weekly\b", c) and re.search(r"\b(play|open|put on|start)\b", c):
+        return S("play_query", query="Discover Weekly", kind="playlist")
+    if re.search(r"\brelease radar\b", c) and re.search(r"\b(play|open|put on|start)\b", c):
+        return S("play_query", query="Release Radar", kind="playlist")
+    if re.search(r"\b(on repeat|repeat rewind|your top songs|top songs)\b", c) and re.search(r"\b(play|open)\b", c):
+        q = "On Repeat" if "on repeat" in c else "Your Top Songs"
+        return S("play_query", query=q, kind="playlist")
+    # --- queue ---
+    if re.search(r"\badd (this|it|current song|this song) to (the )?queue\b", c):
+        return S("queue_current")
+    m = re.match(r"(?:add|queue)\s+(.+?)\s+to\s+(?:the\s+)?queue(?:\s+on\s+spotify)?$", c)
+    if m:
+        return S("add_to_queue", query=m.group(1).strip())
+    if re.search(r"\b(open|show|see|view)\b.*\bqueue\b", c) or c in ("queue", "show queue"):
+        return S("open_queue")
+    if re.search(r"\bclear\b.*\bqueue\b", c):
+        return S("clear_queue")
+    if re.search(r"\bplay next\b", c):
+        return S("play_next")
+    # --- playlist add / create ---
+    if re.search(r"\badd (this|it) to (my )?(library|liked songs)\b", c):
+        return S("like")
+    m = re.match(r"add\s+(?:this|it|current song|this song)\s+to\s+(?:my\s+)?(?:playlist\s+)?(.+?)(?:\s+playlist)?$", c)
+    if m and "queue" not in c and "liked" not in c:
+        return S("add_to_playlist", name=m.group(1).strip())
+    if re.search(r"\badd (this|it|this song) to (a |my )?playlist\b", c):
+        return S("add_to_playlist", name="")
+    m = re.match(r"(?:create|make|new)\s+(?:a\s+)?(?:spotify\s+)?playlist(?:\s+(?:called|named)\s+(.+))?$", c)
+    if m:
+        return S("create_playlist", name=(m.group(1) or "").strip())
+    if re.search(r"\bdownload\b.*\b(playlist|album|song|this)\b", c) or c == "download this playlist":
+        return S("download")
+    # --- like / save / follow / share ---
+    if re.search(r"\b(unlike|dislike|remove from liked|unlike this)\b", c) and ctx:
+        return S("unlike")
+    if re.search(r"\b(like|love|heart|save)\b.*\b(song|track|this|it)\b", c) and ctx:
+        return S("like")
+    if re.search(r"\badd (this|it) to (my )?(library|liked songs)\b", c):
+        return S("like")
+    if re.search(r"\bfollow\b.*\b(artist|this artist|him|her|them)\b", c):
+        return S("follow_artist")
+    if re.search(r"\b(unfollow)\b.*\bartist\b", c):
+        return S("unfollow_artist")
+    if re.search(r"\b(share|copy link|copy song link|share this song)\b", c) and ctx:
+        return S("share")
+    # --- shuffle / repeat ---
+    if re.search(r"\bshuffle\b", c):
+        if re.search(r"\b(off|disable|stop|no)\b", c):
+            return S("shuffle_off")
+        if re.search(r"\b(on|enable|start)\b", c):
+            return S("shuffle_on")
+        return S("shuffle_toggle")
+    if re.search(r"\brepeat\b", c) and "on repeat" not in c:
+        if re.search(r"\b(one|this song|single|1)\b", c):
+            return S("repeat_one")
+        if re.search(r"\b(all|playlist|album|everything)\b", c):
+            return S("repeat_all")
+        if re.search(r"\b(off|disable|stop|no)\b", c):
+            return S("repeat_off")
+        return S("repeat_toggle")
+    # --- seek / replay ---
+    m = re.search(r"\b(?:seek|skip|jump|go)\s+(forward|ahead)\s*(?:(\d+)\s*(?:seconds|second|sec))?\b", c)
+    if m and ctx or re.match(r"(seek|skip|jump) forward\b", c):
+        return S("seek_forward", seconds=int(m.group(2) or 10))
+    m = re.search(r"\b(?:seek|skip|jump|go)\s+(back|backward|backwards)\s*(?:(\d+)\s*(?:seconds|second|sec))?\b", c)
+    if m and ctx or re.match(r"(seek|skip|jump) back\b", c):
+        return S("seek_back", seconds=int(m.group(2) or 10))
+    if re.search(r"\b(replay|restart|start over|play again|from the (start|beginning))\b", c) and (ctx or c.startswith(("replay", "restart"))):
+        return S("replay")
+    # --- volume (spotify-scoped; generic volume handled later otherwise) ---
+    m = re.search(r"\b(?:spotify\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b", c)
+    if m and ("spotify" in c or "percent" in c):
+        return S("volume_set", percent=max(0, min(100, int(m.group(1)))))
+    if re.search(r"\b(unmute)\b.*\b(spotify|music)\b", c):
+        return S("unmute")
+    if re.search(r"\bmute\b.*\b(spotify|music)\b", c):
+        return S("mute")
+    if re.search(r"\b(spotify|music)\b.*\bvolume\b.*\b(up|louder|increase)\b", c) or re.search(r"\bvolume up\b.*\bspotify\b", c):
+        return S("volume_up")
+    if re.search(r"\b(spotify|music)\b.*\bvolume\b.*\b(down|lower|decrease)\b", c) or re.search(r"\bvolume down\b.*\bspotify\b", c):
+        return S("volume_down")
+    # --- navigation / pages ---
+    nav = [
+        (r"\b(open|show|go to|play)\b.*\bliked songs\b", "liked"),
+        (r"\b(open|show|go to)\b.*\brecently played\b", "recent"),
+        (r"\b(open|show|go to)\b.*\b(charts|top 50|trending)\b", "charts"),
+        (r"\b(open|show|go to)\b.*\b(now playing|current song)\b", "now_playing"),
+        (r"\b(open|show|go to)\b.*\b(lyrics)\b|\bshow lyrics\b", "lyrics"),
+        (r"\b(open|show|go to|connect)\b.*\b(devices|connect|speaker)\b", "devices"),
+        (r"\b(full ?screen|expand player|maximize spotify)\b", "fullscreen"),
+        (r"\b(mini ?player|picture in picture|pop ?out player)\b", "miniplayer"),
+        (r"\b(open|show|go to)\b.*\bspotify home\b|\bspotify home\b", "home"),
+        (r"\b(open|show|go to)\b.*\b(your |my )?library\b", "library"),
+        (r"\b(open|show|go to)\b.*\b(search bar|search page)\b", "search_nav"),
+        (r"\b(open|show|go to)\b.*\b(settings|preferences|crossfade)\b", "settings"),
+        (r"\bgo to (the )?artist\b", "go_artist"),
+        (r"\bgo to (the )?album\b", "go_album"),
+        (r"\b(back|previous page)\b.*\bspotify\b|\bspotify back\b", "back"),
+        (r"\b(forward|next page)\b.*\bspotify\b|\bspotify forward\b", "forward"),
+        (r"\b(open|show)\b.*\b(podcasts|podcast library)\b", "podcasts"),
+        (r"\b(open|show)\b.*\baudiobooks?\b", "audiobooks"),
+        (r"\bfilter\b.*\b(playlist|spotify)\b", "filter"),
+        (r"\bspotify\b.*\b(shortcuts|help)\b", "help"),
+    ]
+    for pat, op in nav:
+        if re.search(pat, c):
+            return S(op)
+    # --- podcast speed ---
+    m = re.search(r"\b(?:podcast\s+)?(?:playback\s+)?speed\s+(?:to\s+)?(0 5|1|1 25|1 5|2|half|double)\b", c)
+    if m and ("podcast" in c or "speed" in c):
+        return S("podcast_speed", speed=m.group(1))
+    if re.search(r"\b(speed up|faster)\b.*\bpodcast\b", c):
+        return S("podcast_speed", speed="faster")
+    if re.search(r"\b(slow down|slower)\b.*\bpodcast\b", c):
+        return S("podcast_speed", speed="slower")
+    # --- core transport (spotify/music context) ---
+    if re.search(r"\b(pause|stop)\b.*\b(spotify|music|song|track|podcast)\b", c) or c in ("pause music", "pause song", "pause spotify"):
+        return S("pause")
+    if re.search(r"\b(resume|unpause|continue)\b.*\b(spotify|music|song|podcast)?\b", c) and ctx:
+        return S("resume")
+    if re.search(r"\b(next|skip)\b.*\b(song|track)\b", c) or c in ("next song", "skip song", "next track"):
+        return S("next")
+    if re.search(r"\b(previous|prev|last)\b.*\b(song|track)\b", c) or c in ("previous song", "prev song"):
+        return S("previous")
+    if re.search(r"\bplay\b.*\b(something|music|song|songs|track)\b", c) and "spotify" in c or c in ("play music", "play something good"):
+        return S("play_something")
+    if c in ("play spotify", "resume spotify", "play", "resume music"):
+        return S("play")
+    if re.search(r"\btoggle\b.*\b(spotify|music|play)\b", c):
+        return S("toggle")
+    return None
+
+
 def parse_command(cmd: str) -> dict:
     """Map a command string to an action dict. Unknown -> {'action': 'handoff'}."""
     c = fix_words(normalise(cmd))
@@ -149,6 +357,10 @@ def parse_command(cmd: str) -> dict:
     # Sign-in / account help: escalate to Arthur explicitly, never ignore.
     if re.search(r"\b(sign in|log in|login|sign up|password|otp|verification code)\b", c):
         return {"action": "handoff", "text": c}
+    # Spotify minute commands (50-60) before generic media/pause handling.
+    _spot = parse_spotify(c)
+    if _spot:
+        return _spot
     # Media control BEFORE generic pause: "pause spotify" is not pause-listening.
     if re.search(r"\b(pause|stop)\b.*\b(spotify|music|song|track)\b", c) or c in ("pause music", "pause song"):
         return {"action": "media", "value": "pause"}
@@ -343,6 +555,7 @@ def parse_command(cmd: str) -> dict:
 # desktop apps incl. Spotify, open files, volume, time/date, lock/sleep,
 # pause/resume, chit-chat, wake + voice verification, local STT) is offline-safe.
 ONLINE_ONLY_ACTIONS = {"web_search", "open_site", "send_message", "dictate"}
+ONLINE_SPOTIFY_OPS = {"search", "play_query", "add_to_queue", "add_to_playlist", "create_playlist", "download", "follow_artist", "share"}
 
 # open_generic targets that are actually websites in Brave (mirror of SITES
 # in draiks.py); opening these needs internet, opening local apps does not.
@@ -359,6 +572,8 @@ def requires_internet(action: dict, site_targets=None) -> bool:
     kind = action.get("action")
     if kind in ONLINE_ONLY_ACTIONS:
         return True
+    if kind == "spotify":
+        return action.get("op") in ONLINE_SPOTIFY_OPS
     if kind == "open_app" and action.get("app") == "arthur":
         return True  # Arthur chat is a web app in Brave
     if kind == "open_generic":

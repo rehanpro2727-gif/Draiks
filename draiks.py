@@ -675,6 +675,239 @@ def _open_store_app(app):
 
 
 
+# ---------------- Spotify desktop automation ----------------
+# Exact: media keys + documented Spotify Windows shortcuts + spotify: URIs.
+# Best-effort UI: bottom-bar icon clicks (lyrics/devices/miniplayer/fullscreen)
+# and context-menu flows (add to playlist/share/follow/download/speed).
+def _combo(*vks):
+    for vk in vks:
+        ctypes.windll.user32.keybd_event(vk, 0, 0, 0); time.sleep(0.04)
+    time.sleep(0.06)
+    for vk in reversed(vks):
+        ctypes.windll.user32.keybd_event(vk, 0, 2, 0); time.sleep(0.04)
+
+CTRL, SHIFT, ALT = 0x11, 0x10, 0x12
+VK = {"space":0x20,"left":0x25,"up":0x26,"right":0x27,"down":0x28,"enter":0x0D,
+      "esc":0x1B,"tab":0x09,"f11":0x7A,"m":0x4D}
+def _vk_char(ch):
+    return ord(ch.upper()) if ch.isalpha() else 0x30 + int(ch)
+
+def _spotify_focus(wait=2.5):
+    """Launch Spotify if needed and bring its window to foreground."""
+    path, args = APPS["spotify"]
+    if not Path(path).exists():
+        return False
+    _launch(path, args)
+    time.sleep(wait)
+    subprocess.run(["powershell","-NoProfile","-Command",
+        "$ws=New-Object -ComObject WScript.Shell; $ws.AppActivate('Spotify') | Out-Null"],
+        capture_output=True, timeout=10)
+    time.sleep(0.5)
+    return True
+
+def _spotify_uri(uri, wait=2.0):
+    try:
+        os.startfile(uri); time.sleep(wait); return True
+    except Exception:
+        return False
+
+def _spotify_click(fx, fy):
+    """Click at fraction of Spotify window (bottom-bar icons). Best-effort."""
+    ps = ("Add-Type -AssemblyName System.Windows.Forms; "
+          "$p=Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1; "
+          "if($p){ $r=New-Object System.Drawing.Rectangle; "
+          "Add-Type '[DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h, out RECT r); public struct RECT{public int L,T,R,B;}' -Name W -Namespace X; "
+          "$rect=New-Object X.W+RECT; [X.W]::GetWindowRect($p.MainWindowHandle,[ref]$rect)|Out-Null; "
+          f"$x=[int]($rect.L+($rect.R-$rect.L)*{fx}); $y=[int]($rect.T+($rect.B-$rect.T)*{fy}); "
+          "[System.Windows.Forms.Cursor]::Position=New-Object System.Drawing.Point($x,$y); "
+          "Add-Type '[DllImport(\"user32.dll\")] public static extern void mouse_event(int f,int x,int y,int d,int e);' -Name M -Namespace Y; "
+          "[Y.M]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [Y.M]::mouse_event(4,0,0,0,0); 'clicked' }")
+    r = subprocess.run(["powershell","-NoProfile","-Command",ps], capture_output=True, text=True, timeout=20)
+    return "clicked" in (r.stdout or "")
+
+SPOTIFY_SPOKEN = {
+    "play":"Playin', partner.","pause":"Paused, partner.","resume":"Playin', partner.",
+    "toggle":"Toggled, partner.","next":"Next track, partner.","previous":"Previous track, partner.",
+    "replay":"From the top, partner.","shuffle_on":"Shuffle on, partner.","shuffle_off":"Shuffle toggled, partner.",
+    "shuffle_toggle":"Shuffle toggled, partner.","repeat_one":"Repeat one, partner.",
+    "repeat_all":"Repeat all, partner.","repeat_off":"Repeat cycled, partner.","repeat_toggle":"Repeat toggled, partner.",
+    "like":"Liked, partner. Saved to your library.","unlike":"Like toggled, partner.",
+    "open_queue":"Here's your queue, partner.","liked":"Your liked songs, partner.",
+    "lyrics":"Lyrics, partner.","devices":"Devices, partner. Pick your speaker.",
+    "fullscreen":"Fullscreen, partner.","miniplayer":"Miniplayer, partner.",
+    "home":"Spotify home, partner.","library":"Your library, partner.",
+    "search_nav":"Search, partner.","settings":"Spotify settings, partner.",
+    "volume_up":"Spotify volume up.","volume_down":"Spotify volume down.",
+    "mute":"Spotify muted.","unmute":"Spotify unmuted.",
+    "seek_forward":"Forward, partner.","seek_back":"Back, partner.",
+    "go_artist":"Artist page, partner.","go_album":"Album page, partner.",
+    "back":"Back, partner.","forward":"Forward, partner.","now_playing":"Now playing, partner.",
+    "charts":"Charts, partner.","recent":"Recently played, partner.",
+    "podcasts":"Podcasts, partner.","audiobooks":"Audiobooks, partner.",
+    "filter":"Filter, partner.","help":"Spotify shortcuts, partner.",
+    "follow_artist":"Tryin' to follow that artist, partner.","unfollow_artist":"Tryin' to unfollow, partner.",
+    "share":"Tryin' to copy that link, partner.","download":"Tryin' the download toggle, partner.",
+    "create_playlist":"New playlist, partner. Name it and you're set.",
+    "clear_queue":"Queue clearin' is fiddly, partner. Opened the queue for you.",
+    "queue_current":"Queued, partner.","play_next":"Playin' next, partner.",
+    "radio_song":"Song radio, partner. Check the menu if it needs your tap.",
+    "radio_artist":"Artist radio, partner. Check the menu if it needs your tap.",
+    "smart_shuffle":"Smart shuffle, partner. Check the toggle if it needs your tap.",
+    "equalizer":"Equalizer settings, partner.","private_session":"Private session setting, partner.",
+    "explicit_filter":"Explicit filter setting, partner.","crossfade":"Crossfade setting, partner.",
+    "gapless":"Gapless setting, partner.","download_quality":"Download quality setting, partner.",
+    "audio_quality":"Audio quality setting, partner.","normalize":"Normalize volume setting, partner.",
+    "autoplay_setting":"Autoplay setting, partner.","ai_playlist":"AI playlist, partner. Describe your vibe in Spotify.",
+    "blend":"Blend, partner.","sleep_timer":"Sleep timer set, partner. Music stops then.",
+}
+
+def execute_spotify(self, action):
+    import urllib.parse
+    op = action["op"]; q = action.get("query",""); name = action.get("name","")
+    def run():
+        try:
+            if op in ("play","resume","toggle","play_something"):
+                _spotify_focus(); _volume_key(0xB3)
+            elif op == "pause":
+                _volume_key(0xB3)
+            elif op == "next":
+                _volume_key(0xB0)
+            elif op == "previous":
+                _volume_key(0xB1)
+            elif op == "replay":
+                _spotify_focus(); _combo(CTRL, VK["left"]); time.sleep(0.4); _combo(CTRL, VK["left"])
+            elif op in ("shuffle_on","shuffle_off","shuffle_toggle"):
+                _spotify_focus(); _combo(CTRL, _vk_char("s"))
+            elif op == "repeat_toggle":
+                _spotify_focus(); _combo(CTRL, _vk_char("r"))
+            elif op == "repeat_one":
+                _spotify_focus(); _combo(CTRL, _vk_char("r")); time.sleep(0.4); _combo(CTRL, _vk_char("r"))
+            elif op in ("repeat_all","repeat_off"):
+                _spotify_focus(); _combo(CTRL, _vk_char("r"))
+            elif op in ("like","unlike"):
+                _spotify_focus(); _combo(ALT, SHIFT, _vk_char("b"))
+            elif op == "search":
+                _spotify_uri("spotify:search:" + urllib.parse.quote(q))
+            elif op == "play_query":
+                _spotify_uri("spotify:search:" + urllib.parse.quote(q), wait=2.5)
+                _spotify_focus(wait=0.5)
+                _key(VK["enter"]); time.sleep(1.2)
+                # top-result play: Tab to first result then Enter (best-effort)
+                _key(VK["tab"]); time.sleep(0.3); _key(VK["enter"])
+            elif op == "add_to_queue":
+                _spotify_uri("spotify:search:" + urllib.parse.quote(q), wait=2.5)
+                _spotify_focus(wait=0.5); _key(VK["right"])  # documented Add to Queue on selected item
+            elif op in ("queue_current","play_next"):
+                _spotify_focus(); _key(VK["right"])
+            elif op == "open_queue" or op == "clear_queue":
+                _spotify_focus(); _combo(ALT, SHIFT, _vk_char("q"))
+            elif op == "add_to_playlist":
+                _spotify_focus()
+                _spotify_click(0.315, 0.955)  # now-playing + / add button area
+                time.sleep(1.0)
+                if name:
+                    _paste(name); time.sleep(1.0); _key(VK["enter"])
+            elif op == "create_playlist":
+                _spotify_focus(); _combo(CTRL, _vk_char("n")); time.sleep(1.0)
+                if name:
+                    _paste(name); time.sleep(0.4); _key(VK["enter"])
+            elif op == "volume_up":
+                _spotify_focus(); _combo(CTRL, VK["up"]); _combo(CTRL, VK["up"])
+            elif op == "volume_down":
+                _spotify_focus(); _combo(CTRL, VK["down"]); _combo(CTRL, VK["down"])
+            elif op == "volume_set":
+                _spotify_focus()
+                for _ in range(20): _combo(CTRL, VK["down"]); time.sleep(0.05)
+                for _ in range(round(action.get("percent",50)/5)): _combo(CTRL, VK["up"]); time.sleep(0.05)
+            elif op in ("mute","unmute"):
+                _spotify_focus(); _key(VK["m"])
+            elif op == "seek_forward":
+                _spotify_focus()
+                for _ in range(max(1, round(action.get("seconds",10)/10))): _combo(SHIFT, VK["right"])
+            elif op == "seek_back":
+                _spotify_focus()
+                for _ in range(max(1, round(action.get("seconds",10)/10))): _combo(SHIFT, VK["left"])
+            elif op == "liked":
+                _spotify_uri("spotify:collection:tracks")
+            elif op == "podcasts":
+                _spotify_uri("spotify:collection:podcasts")
+            elif op == "audiobooks":
+                _spotify_uri("spotify:search:audiobooks")
+            elif op == "recent":
+                _spotify_uri("spotify:collection:recently-played")
+            elif op == "charts":
+                _spotify_focus(); _combo(ALT, SHIFT, _vk_char("c"))
+            elif op == "now_playing":
+                _spotify_focus(); _combo(ALT, SHIFT, _vk_char("j"))
+            elif op == "library":
+                _spotify_focus(); _combo(ALT, SHIFT, _vk_char("0"))
+            elif op == "home":
+                _spotify_uri("spotify:")
+            elif op == "search_nav":
+                _spotify_focus(); _combo(CTRL, _vk_char("l"))
+            elif op == "filter":
+                _spotify_focus(); _combo(CTRL, _vk_char("f"))
+            elif op == "help":
+                _spotify_focus(); _combo(CTRL, 0xBF)
+            elif op == "settings":
+                _spotify_uri("spotify:settings")
+            elif op == "back":
+                _spotify_focus(); _combo(ALT, VK["left"])
+            elif op == "forward":
+                _spotify_focus(); _combo(ALT, VK["right"])
+            elif op == "lyrics":
+                _spotify_focus(); _spotify_click(0.855, 0.955)
+            elif op == "devices":
+                _spotify_focus(); _spotify_click(0.905, 0.955)
+            elif op == "miniplayer":
+                _spotify_focus(); _spotify_click(0.955, 0.955)
+            elif op == "fullscreen":
+                _spotify_focus(); _spotify_click(0.982, 0.955)
+            elif op in ("go_artist","go_album"):
+                _spotify_focus(); _spotify_click(0.10 if op=="go_artist" else 0.16, 0.955)
+            elif op in ("follow_artist","unfollow_artist"):
+                _spotify_focus(); _spotify_click(0.10, 0.955); time.sleep(1.5); _spotify_click(0.28, 0.32)
+            elif op == "share":
+                _spotify_focus(); _spotify_click(0.315, 0.955); time.sleep(0.8)
+                _key(VK["down"]); _key(VK["down"]); _key(VK["enter"])
+            elif op == "download":
+                _spotify_focus(); _spotify_click(0.24, 0.30)
+            elif op in ("radio_song","radio_artist","smart_shuffle"):
+                _spotify_focus(); _combo(ALT, SHIFT, _vk_char("j")); time.sleep(1.0)
+                _spotify_click(0.315, 0.955); time.sleep(0.8)
+                _key(VK["down"]); _key(VK["down"]); _key(VK["down"]); _key(VK["enter"])
+            elif op in ("equalizer","private_session","explicit_filter","crossfade","gapless",
+                        "download_quality","audio_quality","normalize","autoplay_setting","ai_playlist"):
+                _spotify_uri("spotify:settings")
+            elif op == "blend":
+                _spotify_uri("spotify:search:" + urllib.parse.quote(("Blend " + q).strip()))
+            elif op == "sleep_timer":
+                secs = int(action.get("seconds", 1800))
+                def _sleep(secs=secs):
+                    time.sleep(secs); _volume_key(0xB3)
+                threading.Thread(target=_sleep, daemon=True).start()
+            elif op == "podcast_speed":
+                _spotify_focus(); _spotify_click(0.42, 0.955)
+            log.info("Spotify executed: %s", action)
+        except Exception as e:
+            log.warning("spotify %s failed: %s", op, e)
+    threading.Thread(target=run, daemon=True).start()
+    if op == "search":
+        self.speaker.say(f"Searchin' Spotify for {q}, partner.")
+    elif op == "play_query":
+        self.speaker.say(f"Putin' on {q}, partner.")
+    elif op == "add_to_queue":
+        self.speaker.say(f"Queuein' {q}, partner.")
+    elif op == "add_to_playlist":
+        self.speaker.say(f"Addin' to {name or 'a playlist'}, partner. Check the picker if it needs your tap.")
+    elif op == "volume_set":
+        self.speaker.say(f"Spotify volume {action.get('percent')} percent, partner.")
+    elif op == "podcast_speed":
+        self.speaker.say("Podcast speed, partner. Tap the speed button if it needs settin'.")
+    else:
+        self.speaker.say(SPOTIFY_SPOKEN.get(op, "Done, partner."))
+
+
 class Draiks:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1021,6 +1254,8 @@ class Draiks:
         elif kind in ("lock", "sleep_pc"):
             self.speaker.say("Say Draiks, yes, to confirm, or ignore me to cancel.")
             self.pending_confirm = kind
+        elif kind == "spotify":
+            execute_spotify(self, action)
         elif kind == "media":
             vk = {"pause": 0xB3, "play": 0xB3, "next": 0xB0, "previous": 0xB1}[action["value"]]
             _volume_key(vk)
@@ -1233,6 +1468,9 @@ def self_test(full=False):
         ("Draiks check the internet", "connectivity_status"),
         ("Draiks open YouTube", "open_generic"),
         ("Draiks thank you", "chat"),
+        ("Draiks pause spotify", "spotify"), ("Draiks shuffle on", "spotify"),
+        ("Draiks like this song", "spotify"), ("Draiks open queue", "spotify"),
+        ("Draiks play daily mix 2", "spotify"), ("Draiks show lyrics", "spotify"),
     ]
     for text, expected in cases:
         cmd = extract_command(text)
