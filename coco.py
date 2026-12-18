@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Coco â€” Mohammed's always-on, only-his-voice PC assistant (v1).
+"""Coco â€” Rehan's always-on, only-his-voice PC assistant (v1).
 
 Pipeline (all local): mic -> energy VAD -> faster-whisper (tiny.en, CPU)
 -> wake-name check ("Coco", fuzzy) -> speaker verification vs enrolled
 voiceprint -> command execution -> spoken reply (Windows SAPI via pyttsx3).
 
 Security posture: before enrollment, or if the voice doesn't match
-Mohammed's voiceprint, NO command ever executes. Non-wake speech is
+Rehan's voiceprint, NO command ever executes. Non-wake speech is
 discarded without logging its transcript.
 """
 import argparse
@@ -53,7 +53,7 @@ DEFAULT_CONFIG = {
     "wake_name": "Coco",
     "whisper_model": "small.en",
     "verify_threshold": 0.55,
-    "whisper_beam_size": 3,
+    "whisper_beam_size": 1,
     "whisper_cpu_threads": 10,
     "wake_window_chat_voice_floor": 0.42,
     "wake_window_command_voice_floor": 0.32,
@@ -235,7 +235,7 @@ def _probe_internet(timeout=2.0):
 
 
 class ConnectivityMonitor:
-    """Background thread: auto offline/online mode, Mohammed touches nothing.
+    """Background thread: auto offline/online mode, Rehan touches nothing.
 
     Hysteresis: N consecutive failed probes -> offline; 1 success -> online.
     Simulation: config force_offline=true or env COCO_FORCE_OFFLINE=1
@@ -568,10 +568,16 @@ class Listener:
                         silence = 0.0
                         voiced += 0.03
                     dur = len(current) * 0.03
-                    if silence >= 0.55 or dur >= 12:
+                    if silence >= float(self.cfg.get("vad_trailing_silence", 0.35)) or dur >= 12:
                         audio = np.concatenate(current)
                         speaking, current = False, []
                         if dur >= 0.4 and voiced >= 0.18:
+                            # Ambient gate: skip STT for low-energy background
+                            # utterances unlikely to be a wake call. Clear
+                            # close-mic speech (peak above gate) never skipped.
+                            _peak = float(getattr(self, "_meta", {}).get("mic_peak_rms", 0.0))
+                            if _peak < float(self.cfg.get("ambient_gate_peak_rms", 0.012)) and voiced < 0.35:
+                                continue
                             self.last_meta = dict(getattr(self, "_meta",
                                 {"output_active": False, "output_peak_max": 0.0, "mic_peak_rms": 0.0}))
                             yield audio
@@ -618,7 +624,7 @@ def preprocess_audio(audio):
 
 
 INITIAL_PROMPT = (
-    "Coco, Rehan, Mohammed, Rithu, Rithuu, Tharsith, Gay, Arthur, bro, partner, reckon, "
+    "Coco, Rehan, Rithu, Rithuu, Tharsith, Gay, Arthur, bro, partner, reckon, "
     "say less, refine his ears, hearing upgrade, he cannot listen, mumbling, jumbling, "
     "open Spotify, play something good, close Spotify, open ChatGPT, open Claude, "
     "open WhatsApp, open Telegram, open Discord, open YouTube, open Gmail, open GitHub, "
@@ -637,7 +643,7 @@ INITIAL_PROMPT = (
 
 
 class Transcriber:
-    def __init__(self, model_name="small.en", beam_size=3, cpu_threads=10):
+    def __init__(self, model_name="small.en", beam_size=1, cpu_threads=10):
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
         self.beam_size = beam_size
@@ -755,8 +761,8 @@ APP_PROC = {"spotify": "Spotify", "brave": "brave", "vscode": "Code"}
 
 
 # ---------------- Generic app / file access ----------------
-# Mohammed's rule: Coco may access everything EXCEPT Local Disk C.
-# C: is searched/opened only after Mohammed says "access for sure".
+# Rehan's rule: Coco may access everything EXCEPT Local Disk C.
+# C: is searched/opened only after Rehan says "access for sure".
 APPS_FOLDER = {
     "whatsapp": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
     "claude": "Claude_pzs8sxrjxfjjc!Claude",
@@ -1378,7 +1384,7 @@ class Coco:
         self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
         self.speaker.suppress_tail = float(cfg.get("tts_mic_suppress_tail_seconds", 0.4))
         self.listener = self._make_listener()
-        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 3)), int(cfg.get("whisper_cpu_threads", 10)))
+        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 10)))
         self.store = load_voiceprint()
         self.paused = False
         self.paused_since = 0.0
@@ -1451,7 +1457,7 @@ class Coco:
             pass
 
     def _on_connectivity(self, transition, initial=False):
-        """Auto offline/online: log always, speak only when it matters to Mohammed."""
+        """Auto offline/online: log always, speak only when it matters to Rehan."""
         self.speaker.online = (transition == "online")
         if transition == "online" and not initial:
             if self.speaker.prewarm_phrases:
@@ -1482,7 +1488,7 @@ class Coco:
         log.warning("Self-heal #%d at %s: %s", self.error_count, where, exc)
         try:
             if where == "stt":
-                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 3)), int(self.cfg.get("whisper_cpu_threads", 10)))
+                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 1)), int(self.cfg.get("whisper_cpu_threads", 10)))
                 log.info("Self-heal: STT model reloaded.")
             elif where == "mic":
                 self.listener = self._make_listener()
@@ -1581,7 +1587,7 @@ class Coco:
                 self.speaker.say(f"Opening {found.name}.")
                 log.info("Executed: %s -> %s", action, found)
                 return
-            # Not found outside C:. C: needs Mohammed's spoken permission.
+            # Not found outside C:. C: needs Rehan's spoken permission.
             self.pending_confirm = ("c_search", target)
             self.speaker.say("I did not find that outside Local Disk C. "
                              "Say Coco, access for sure, and I will search C drive.")
@@ -1935,7 +1941,7 @@ def enroll(auto=False):
     listener.suppress_check = lambda: speaker.is_speaking
     out_dir = DATA / "enrollment"
     out_dir.mkdir(parents=True, exist_ok=True)
-    print("=== Coco voice enrollment for Mohammed ===")
+    print("=== Coco voice enrollment for Rehan ===")
     print("Read each sentence out loud, clearly, at your normal distance from the mic.\n")
     embeddings = []
     gen = listener.utterances()
@@ -2032,7 +2038,7 @@ def self_test(full=False):
     print("Voiceprint enrolled:", bool(store))
     if full:
         cfg = load_config()
-        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 3)), int(cfg.get("whisper_cpu_threads", 10)))
+        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 1)), int(cfg.get("whisper_cpu_threads", 10)))
         # synthetic speech via SAPI -> wav -> whisper
         wav_path = DATA / "selftest_tts.wav"
         DATA.mkdir(parents=True, exist_ok=True)
