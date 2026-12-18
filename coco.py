@@ -1400,6 +1400,68 @@ def _brave_url(url, wait=2.0):
     _launch(APPS["brave"][0], [url])
     time.sleep(wait)
 
+def _brave_titles():
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "Get-Process brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.MainWindowTitle }"],
+                           capture_output=True, text=True, timeout=10)
+        return [t.strip() for t in (r.stdout or "").splitlines() if t.strip()]
+    except Exception:
+        return []
+
+def _brave_navigate(url):
+    """Reuse existing non-Arthur Brave window/tab (Ctrl+L) instead of
+    opening a new tab every time. Launch once only if none exists."""
+    titles = [t for t in _brave_titles() if "Arthur" not in t]
+    if titles:
+        _brave_focus(wait=0.6)
+        _hotkey(_vk_char("l")); time.sleep(0.45)
+        _paste(url); time.sleep(0.25)
+        _key(VK["enter"])
+        return True
+    _launch(APPS["brave"][0], [url])
+    return False
+
+def _yt_video_ids(query, count=5):
+    """First video IDs from filtered search HTML. Direct watch URL beats
+    blind clicking (channel cards, layout shifts, slow loads)."""
+    import re as _re, urllib.parse, urllib.request
+    url = ("https://www.youtube.com/results?search_query=" +
+           urllib.parse.quote_plus(query) + "&sp=EgIQAQ%3D%3D")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+    ids = []
+    for vid in _re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', html):
+        if vid not in ids:
+            ids.append(vid)
+        if len(ids) >= count:
+            break
+    return ids
+
+def _yt_wait_watch(timeout=18):
+    """Poll window title until a watch page title appears. No K press:
+    watch pages autoplay; K during buffering toggles pause."""
+    end = time.time() + timeout
+    while time.time() < end:
+        for t in _brave_titles():
+            if "- YouTube" in t and "results" not in t.lower() and t.strip() not in ("YouTube - Brave", "YouTube"):
+                return t
+        time.sleep(0.8)
+    return None
+
+def _yt_play_direct(query, index=1, fullscreen=False):
+    ids = _yt_video_ids(query, count=max(5, index))
+    if not ids:
+        return False
+    vid = ids[min(index, len(ids)) - 1]
+    _brave_navigate(f"https://www.youtube.com/watch?v={vid}&autoplay=1")
+    title = _yt_wait_watch()
+    log.info("YouTube direct play %s -> %s title=%r", query, vid, title)
+    if fullscreen:
+        time.sleep(2.5)  # let player settle; f only, never k
+        _key(_vk_char("f"))
+    return True
+
 def _brave_click(fx, fy):
     """Click at fraction of Brave window. Best-effort.
     Never target the Arthur chat app window: prefer a YouTube-titled Brave
@@ -1504,30 +1566,27 @@ def execute_browser(self, action):
         try:
             import urllib.parse
             if op == "yt_search":
-                _brave_url("https://www.youtube.com/results?search_query=" +
-                           urllib.parse.quote_plus(action.get("query", "")))
+                self._yt_last_query = action.get("query", "")
+                _brave_navigate("https://www.youtube.com/results?search_query=" +
+                                urllib.parse.quote_plus(action.get("query", "")))
             elif op == "yt_play_query":
-                # sp=EgIQAQ== filters to Videos only: without it a channel
-                # card (e.g. MrBeast) is the first "result" and the click
-                # opens the channel page instead of playing anything.
-                _brave_url("https://www.youtube.com/results?search_query=" +
-                           urllib.parse.quote_plus(action.get("query", "")) +
-                           "&sp=EgIQAQ%3D%3D", wait=3.6)
-                _brave_click(0.72, 0.47)  # first video title (verified layout)
-                if action.get("fullscreen"):
-                    time.sleep(2.8); _key(_vk_char("f"))
+                # Direct watch URL in existing tab. No search tab, no blind
+                # click, no K (autoplay; K while buffering pauses it).
+                self._yt_last_query = action.get("query", "")
+                if not _yt_play_direct(action.get("query", ""), 1,
+                                       bool(action.get("fullscreen"))):
+                    _brave_navigate("https://www.youtube.com/results?search_query=" +
+                                    urllib.parse.quote_plus(action.get("query", "")) +
+                                    "&sp=EgIQAQ%3D%3D")
+                    time.sleep(4.5); _brave_click(0.72, 0.47)
             elif op == "yt_play_result":
-                # Already on a results page: click the Nth video title.
-                _brave_focus(wait=0.8)
+                # Nth result of last search: direct ID, reuse tab, no K.
                 idx = int(action.get("index", 1))
-                if idx >= 3:
-                    for _ in range(idx - 2):
-                        _key(0x22); time.sleep(0.8)  # PgDn to reveal lower results
-                    _brave_click(0.72, 0.47)
-                else:
+                q = getattr(self, "_yt_last_query", "") or "mrbeast"
+                if not _yt_play_direct(q, idx, bool(action.get("fullscreen"))):
+                    _brave_focus(wait=0.8)
+                    time.sleep(2.0)
                     _brave_click(0.72, 0.47 if idx == 1 else 0.94)
-                if action.get("fullscreen"):
-                    time.sleep(2.8); _key(_vk_char("f"))
             elif op == "brave_search":
                 _brave_url("https://www.google.com/search?q=" +
                            urllib.parse.quote_plus(action.get("query", "")))

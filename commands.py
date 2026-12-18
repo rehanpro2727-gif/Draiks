@@ -642,14 +642,20 @@ def parse_browser(c: str):
     m = re.match(r"(?:youtube\s+)?search\s+(?:youtube\s+)?(?:for\s+)?(.+)$", c)
     if yt and m and m.group(1).strip() not in ("youtube", ""):
         return B("yt_search", query=m.group(1).strip())
-    m = re.match(r"play\s+(.+?)\s+on\s+youtube$", c)
+    # "play the first video on YouTube, fullscreen" -> play that result,
+    # NOT the player play-toggle K (no player on a results page). Must run
+    # before generic play-on-youtube / transport rules. Suffixes in any order.
+    m = re.match(r"(?:play|watch|open|click)\s+(?:the\s+)?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+(?:video|result)(?:\s+(?:on\s+youtube|in\s+youtube|on\s+full ?screen|in\s+full ?screen|full ?screen))*$", c)
     if m:
-        return B("yt_play_query", query=m.group(1).strip())
-    m = re.match(r"(?:watch|put on)\s+(.+?)\s+on\s+youtube$", c)
+        idx = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3,
+               "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}[m.group(1)]
+        return B("yt_play_result", index=idx, fullscreen="full" in c)
+    m = re.match(r"play\s+(.+?)\s+on\s+youtube(?:\s+(?:on\s+|in\s+)?full ?screen)?$", c)
+    if m and m.group(1).strip() not in ("the first video", "first video"):
+        return B("yt_play_query", query=m.group(1).strip(), fullscreen="full" in c)
+    m = re.match(r"(?:watch|put on)\s+(.+?)\s+on\s+youtube(?:\s+(?:on\s+|in\s+)?full ?screen)?$", c)
     if m:
-        return B("yt_play_query", query=m.group(1).strip())
-    # "play the first video [on fullscreen]" -> click that search result,
-    # NOT the player play-toggle (there is no player on a results page).
+        return B("yt_play_query", query=m.group(1).strip(), fullscreen="full" in c)
     m = re.match(r"(?:play|watch|open|click)\s+(?:the\s+)?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+(?:video|result)(?:\s+(?:on\s+|in\s+)?full ?screen)?$", c)
     if m:
         idx = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3,
@@ -657,7 +663,7 @@ def parse_browser(c: str):
         return B("yt_play_result", index=idx, fullscreen="full" in c)
     # "play <title> video" / "play mrbeast's video" -> search + play first
     # result. Generic "play the/this/that video" stays player toggle below.
-    m = re.match(r"(?:play|watch|put on)\s+(.+?)(?:'s)?\s+video(?:\s+(?:on\s+|in\s+)?full ?screen)?$", c)
+    m = re.match(r"(?:play|watch|put on)\s+(.+?)(?:'s)?\s+video(?:\s+(?:on\s+youtube|in\s+youtube|on\s+full ?screen|in\s+full ?screen|full ?screen))*$", c)
     if m:
         q = re.sub(r"\s+s$", "", m.group(1).strip().strip(","))  # possessive 's
         if q and q not in ("the", "this", "that", "a", "my", "next", "previous", "last"):

@@ -63,6 +63,8 @@ CASES = [
     ("watch coding tutorial on youtube", "browser", "yt_play_query"),
     ("play the first video", "browser", "yt_play_result"),
     ("play the first video on fullscreen", "browser", "yt_play_result"),
+    ("play the first video on youtube fullscreen", "browser", "yt_play_result"),
+    ("play mrbeast on youtube fullscreen", "browser", "yt_play_query"),
     ("play second video", "browser", "yt_play_result"),
     ("play mrbeast's video", "browser", "yt_play_query"),
     ("play i recreated video games in real life video", "browser", "yt_play_query"),
