@@ -11,7 +11,7 @@
     "connectivity_check_seconds":  12,
     "connectivity_fail_threshold":  2,
     "force_offline":  false,
-    "whisper_beam_size":  5,
+    "whisper_beam_size":  3,
     "whisper_cpu_threads":  10,
     "wake_window_chat_voice_floor":  0.42,
     "wake_window_command_voice_floor":  0.32,

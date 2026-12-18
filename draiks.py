@@ -53,7 +53,7 @@ DEFAULT_CONFIG = {
     "wake_name": "Draiks",
     "whisper_model": "small.en",
     "verify_threshold": 0.55,
-    "whisper_beam_size": 5,
+    "whisper_beam_size": 3,
     "whisper_cpu_threads": 10,
     "wake_window_chat_voice_floor": 0.42,
     "wake_window_command_voice_floor": 0.32,
@@ -354,7 +354,7 @@ class Listener:
                         silence = 0.0
                         voiced += 0.03
                     dur = len(current) * 0.03
-                    if silence >= 0.8 or dur >= 12:
+                    if silence >= 0.55 or dur >= 12:
                         audio = np.concatenate(current)
                         speaking, current = False, []
                         if dur >= 0.4 and voiced >= 0.18:
@@ -413,7 +413,7 @@ INITIAL_PROMPT = (
 
 
 class Transcriber:
-    def __init__(self, model_name="small.en", beam_size=5, cpu_threads=10):
+    def __init__(self, model_name="small.en", beam_size=3, cpu_threads=10):
         from faster_whisper import WhisperModel
         MODELS.mkdir(parents=True, exist_ok=True)
         self.beam_size = beam_size
@@ -913,7 +913,7 @@ class Draiks:
         self.cfg = cfg
         self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
         self.listener = Listener(cfg.get("mic_device"))
-        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 5)), int(cfg.get("whisper_cpu_threads", 10)))
+        self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 3)), int(cfg.get("whisper_cpu_threads", 10)))
         self.store = load_voiceprint()
         self.paused = False
         self.paused_since = 0.0
@@ -1011,7 +1011,7 @@ class Draiks:
         log.warning("Self-heal #%d at %s: %s", self.error_count, where, exc)
         try:
             if where == "stt":
-                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 5)), int(self.cfg.get("whisper_cpu_threads", 10)))
+                self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 3)), int(self.cfg.get("whisper_cpu_threads", 10)))
                 log.info("Self-heal: STT model reloaded.")
             elif where == "mic":
                 self.listener = Listener(self.cfg.get("mic_device"))
@@ -1504,7 +1504,7 @@ def self_test(full=False):
     print("Voiceprint enrolled:", bool(store))
     if full:
         cfg = load_config()
-        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 5)), int(cfg.get("whisper_cpu_threads", 10)))
+        stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 3)), int(cfg.get("whisper_cpu_threads", 10)))
         # synthetic speech via SAPI -> wav -> whisper
         wav_path = DATA / "selftest_tts.wav"
         DATA.mkdir(parents=True, exist_ok=True)
