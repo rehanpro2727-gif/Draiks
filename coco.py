@@ -63,6 +63,15 @@ DEFAULT_CONFIG = {
     "tts_rate_percent": "-8%",
     "verify_session_seconds": 3600,
     "mic_device": None,
+    "mic_device_name": "Microphone Array",  # pinned physical mic; never Stereo Mix/loopback
+    "system_audio_guard": True,
+    "output_active_peak": 0.02,
+    "vad_output_threshold_multiplier": 2.2,
+    "vad_output_threshold_cap": 0.035,
+    "playback_voice_threshold": 0.62,
+    "wake_window_playback_chat_floor": 0.62,
+    "wake_window_playback_command_floor": 0.58,
+    "tts_mic_suppress_tail_seconds": 0.4,
     "connectivity_check_seconds": 12,
     "connectivity_fail_threshold": 2,
     "force_offline": False,
@@ -109,13 +118,23 @@ class Speaker:
         self.gen_lock = threading.Lock()
         self.online = True  # connectivity monitor flips this; offline = no neural generation
         self.prewarm_phrases = []
+        self._speaking_until = 0.0  # mic suppressed while Coco's own voice plays (+tail)
+        self.suppress_tail = 0.4
+
+    @property
+    def is_speaking(self):
+        return time.time() < self._speaking_until
 
     def _play_mp3(self, path):
         # Decode fully, then play through sounddevice: smooth, no MCI crackle.
         import sounddevice as sd
         import soundfile as sf
         data, samplerate = sf.read(path, dtype="float32", always_2d=False)
-        sd.play(data, samplerate, blocking=True)
+        self._speaking_until = time.time() + len(data) / float(samplerate) + self.suppress_tail
+        try:
+            sd.play(data, samplerate, blocking=True)
+        finally:
+            self._speaking_until = time.time() + self.suppress_tail
 
     def _cache_path(self, text):
         import hashlib
@@ -176,7 +195,11 @@ class Speaker:
         engine = pyttsx3.init()
         engine.setProperty("rate", self.rate)
         engine.say(text)
-        engine.runAndWait()
+        self._speaking_until = time.time() + 30  # SAPI duration unknown; cleared after
+        try:
+            engine.runAndWait()
+        finally:
+            self._speaking_until = time.time() + self.suppress_tail
         engine.stop()
 
     def say(self, text):
@@ -297,17 +320,172 @@ class ConnectivityMonitor:
 
 
 # ---------------- Audio capture + VAD ----------------
-class Listener:
-    """Continuous mic capture; yields utterances (float32 np arrays) via energy VAD."""
+BLOCKED_INPUT_MARKERS = ("stereo mix", "loopback", "what u hear", "what you hear",
+                         "pc speaker", "wave out", "monitor of")
 
-    def __init__(self, device=None):
+def is_blocked_input_name(name):
+    """System-audio capture sources Coco must NEVER open."""
+    n = (name or "").lower()
+    return any(m in n for m in BLOCKED_INPUT_MARKERS)
+
+def resolve_mic_device(sd, configured=None, preferred_name="Microphone Array"):
+    """Pin the physical microphone by name; refuse Stereo Mix/loopback.
+
+    Returns (device_index_or_None, device_name). Preference: WASAPI >
+    DirectSound > MME for the named mic (WASAPI = lowest latency, exact
+    endpoint). Falls back to system default only if it is not blocked.
+    """
+    try:
+        devices = sd.query_devices()
+        hostapis = sd.query_hostapis()
+    except Exception as e:
+        log.warning("Mic enumeration failed (%s); using system default input.", e)
+        return configured, "system default"
+    def host_rank(idx):
+        try:
+            hn = hostapis[devices[idx]["hostapi"]]["name"].lower()
+        except Exception:
+            hn = ""
+        return 0 if "wasapi" in hn else 1 if "directsound" in hn else 2
+    if isinstance(configured, int) and 0 <= configured < len(devices):
+        name = devices[configured]["name"]
+        if devices[configured]["max_input_channels"] > 0 and not is_blocked_input_name(name):
+            return configured, name
+        log.warning("Configured mic %r is blocked/not an input; ignoring it.", name)
+    pref = (preferred_name or "").lower()
+    candidates = [i for i, d in enumerate(devices)
+                  if d["max_input_channels"] > 0 and pref and pref in d["name"].lower()
+                  and not is_blocked_input_name(d["name"])]
+    if candidates:
+        candidates.sort(key=host_rank)
+        idx = candidates[0]
+        return idx, devices[idx]["name"]
+    # No named mic found: default input only if it is a real microphone.
+    try:
+        default_idx = sd.default.device[0]
+        name = devices[default_idx]["name"]
+        if not is_blocked_input_name(name):
+            log.warning("Preferred mic %r not found; using default input %r.", preferred_name, name)
+            return default_idx, name
+        log.error("Default input %r is a system-audio source; refusing to open it.", name)
+    except Exception:
+        pass
+    return None, "system default"
+
+def resolve_mic_candidates(sd, configured=None, preferred_name="Microphone Array"):
+    """All acceptable physical-mic devices, best first (for stream fallback)."""
+    try:
+        devices = sd.query_devices(); hostapis = sd.query_hostapis()
+    except Exception:
+        return [(configured, "system default")]
+    def host_rank(idx):
+        try: hn = hostapis[devices[idx]["hostapi"]]["name"].lower()
+        except Exception: hn = ""
+        return 0 if "wasapi" in hn else 1 if "directsound" in hn else 2
+    pref=(preferred_name or "").lower()
+    cands=[i for i,d in enumerate(devices) if d["max_input_channels"]>0 and pref
+           and pref in d["name"].lower() and not is_blocked_input_name(d["name"])]
+    cands.sort(key=host_rank)
+    out=[(i,devices[i]["name"]) for i in cands]
+    if not out:
+        idx,name=resolve_mic_device(sd,configured,preferred_name)
+        out=[(idx,name)]
+    return out
+
+class OutputMeter:
+    """WASAPI peak meter on the default render endpoint (comtypes).
+
+    Measures ONLY the output level (a float) to detect system audio
+    playing; it never captures system-audio content.
+    """
+    def __init__(self):
+        self._meter = None
+        self._failed = False
+    def _init(self):
+        from ctypes import POINTER, c_float, c_uint, c_void_p, byref
+        from ctypes.wintypes import HRESULT
+        from comtypes import CLSCTX_ALL, GUID, IUnknown, COMMETHOD
+        from comtypes.client import CreateObject
+        class IAudioMeterInformation(IUnknown):
+            _iid_ = GUID("{C02216F6-8C67-4B5B-9D00-D008E73E0064}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "GetPeakValue", (["out"], POINTER(c_float), "pfPeak")),
+                COMMETHOD([], HRESULT, "GetMeteringChannelCount", (["out"], POINTER(c_uint), "pnChannelCount")),
+                COMMETHOD([], HRESULT, "GetChannelsPeakValues", (["in"], c_uint, "u32ChannelCount"), (["in"], POINTER(c_float), "afPeakValues")),
+                COMMETHOD([], HRESULT, "QueryHardwareSupport", (["out"], POINTER(c_uint), "pdwHardwareSupportMask")),
+            ]
+        class IMMDevice(IUnknown):
+            _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "Activate", (["in"], POINTER(GUID), "iid"), (["in"], c_uint, "dwClsCtx"), (["in"], c_void_p, "pActivationParams"), (["out"], POINTER(POINTER(IUnknown)), "ppInterface")),
+                COMMETHOD([], HRESULT, "OpenPropertyStore", (["in"], c_uint, "stgmAccess"), (["out"], POINTER(POINTER(IUnknown)), "ppProperties")),
+                COMMETHOD([], HRESULT, "GetId", (["out"], POINTER(c_void_p), "ppstrId")),
+                COMMETHOD([], HRESULT, "GetState", (["out"], POINTER(c_uint), "pdwState")),
+            ]
+        class IMMDeviceEnumerator(IUnknown):
+            _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+            _methods_ = [
+                COMMETHOD([], HRESULT, "EnumAudioEndpoints", (["in"], c_uint, "dataFlow"), (["in"], c_uint, "dwStateMask"), (["out"], POINTER(POINTER(IUnknown)), "ppDevices")),
+                COMMETHOD([], HRESULT, "GetDefaultAudioEndpoint", (["in"], c_uint, "dataFlow"), (["in"], c_uint, "role"), (["out"], POINTER(POINTER(IMMDevice)), "ppEndpoint")),
+                COMMETHOD([], HRESULT, "GetDevice", (["in"], c_void_p, "pwstrId"), (["out"], POINTER(POINTER(IMMDevice)), "ppDevice")),
+                COMMETHOD([], HRESULT, "RegisterEndpointNotificationCallback", (["in"], POINTER(IUnknown), "pClient")),
+                COMMETHOD([], HRESULT, "UnregisterEndpointNotificationCallback", (["in"], POINTER(IUnknown), "pClient")),
+            ]
+        enum = CreateObject(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"),
+                            interface=IMMDeviceEnumerator)
+        dev = enum.GetDefaultAudioEndpoint(0, 1)  # eRender, eMultimedia
+        iface = dev.Activate(byref(IAudioMeterInformation._iid_), CLSCTX_ALL, None)
+        self._meter = iface.QueryInterface(IAudioMeterInformation)
+    def peak(self):
+        if self._failed:
+            return 0.0
+        try:
+            if self._meter is None:
+                self._init()
+                log.info("System-audio guard: WASAPI output meter active.")
+            return float(self._meter.GetPeakValue())
+        except Exception as e:
+            self._failed = True
+            log.warning("Output meter unavailable (%s); guard falls back to TTS suppression + voiceprint.", e)
+            return 0.0
+
+class Listener:
+    """Continuous mic capture; yields utterances (float32 np arrays) via energy VAD.
+
+    System-audio guard: pinned physical mic only (never Stereo Mix /
+    loopback), mic ignored while Coco's own TTS plays, VAD threshold
+    raised while system output is active, and per-utterance metadata
+    (last_meta) so the caller can demand a fresh, stricter voiceprint
+    check for anything heard over playback.
+    """
+
+    def __init__(self, device=None, cfg=None):
         import sounddevice as sd
         self.sd = sd
-        self.device = device
+        self.cfg = cfg or {}
+        self.candidates = resolve_mic_candidates(
+            sd, device, self.cfg.get("mic_device_name", "Microphone Array"))
+        self.device, self.device_name = self.candidates[0]
+        log.info("Mic pinned: %r (index %s). Stereo Mix/loopback blocked.", self.device_name, self.device)
         self.q = queue.Queue()
         self.noise_floor = 0.004
         self.last_audio_at = 0.0
         self.on_tick = None  # called from the VAD loop; drives heartbeat
+        self.suppress_check = None  # callable -> True while Coco TTS speaks
+        self.guard = bool(self.cfg.get("system_audio_guard", True))
+        self.meter = OutputMeter() if self.guard else None
+        self._output_active_until = 0.0
+        self._last_meter_poll = 0.0
+        self.last_meta = {"output_active": False, "output_peak_max": 0.0, "mic_peak_rms": 0.0}
+
+    def _poll_output(self, now):
+        if not self.guard or now - self._last_meter_poll < 0.12:
+            return now < self._output_active_until
+        self._last_meter_poll = now
+        peak = self.meter.peak()
+        if peak >= float(self.cfg.get("output_active_peak", 0.02)):
+            self._output_active_until = now + 0.6  # hold through gaps in music/speech
+        return now < self._output_active_until
 
     def _callback(self, indata, frames, time_info, status):
         self.last_audio_at = time.time()
@@ -316,13 +494,28 @@ class Listener:
     def utterances(self, timeout=None):
         """Generator of utterance arrays. timeout: stop after N seconds total."""
         block = int(SR * 0.03)  # 30 ms
-        stream = self.sd.InputStream(samplerate=SR, channels=1, dtype="float32",
-                                     blocksize=block, device=self.device,
-                                     callback=self._callback)
+        stream = None
+        last_err = None
+        for idx, name in self.candidates:
+            try:
+                stream = self.sd.InputStream(samplerate=SR, channels=1, dtype="float32",
+                                             blocksize=block, device=idx,
+                                             callback=self._callback)
+                stream.start()
+                self.device, self.device_name = idx, name
+                log.info("Mic stream open: %r (index %s) at %dHz.", name, idx, SR)
+                break
+            except Exception as e:  # e.g. WASAPI rejects 16kHz shared mode
+                last_err = e
+                log.warning("Mic %r (index %s) failed to open at %dHz: %s; trying next.",
+                            name, idx, SR, e)
+                stream = None
+        if stream is None:
+            raise RuntimeError(f"No microphone could be opened: {last_err}")
         pre_roll, current = [], []
         speaking, silence, voiced = False, 0.0, 0.0
         started = time.time()
-        with stream:
+        try:
             while True:
                 if timeout and time.time() - started > timeout:
                     return
@@ -339,15 +532,36 @@ class Listener:
                         break
                     continue
                 rms = float(np.sqrt(np.mean(chunk ** 2)) + 1e-9)
+                now = time.time()
+                # Never listen to Coco's own voice: drop mic audio while TTS plays.
+                if self.suppress_check and self.suppress_check():
+                    speaking, current, pre_roll = False, [], []
+                    continue
+                output_active = self._poll_output(now)
                 if not speaking:
-                    self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped (Wispr-like)
+                    if not output_active:  # playback must not desensitise the VAD
+                        self.noise_floor = min(0.010, 0.97 * self.noise_floor + 0.03 * rms)  # slow adapt, capped (Wispr-like)
                     pre_roll.append(chunk)
                     pre_roll = pre_roll[-20:]  # 600 ms pre-roll
-                    if rms > max(0.007, self.noise_floor * 2.6):  # sensitive trigger (Wispr-like)
+                    trigger = max(0.007, self.noise_floor * 2.6)  # sensitive trigger (Wispr-like)
+                    if output_active:
+                        # System audio playing: only close-mic voice should trip the VAD.
+                        trigger = min(float(self.cfg.get("vad_output_threshold_cap", 0.035)),
+                                      trigger * float(self.cfg.get("vad_output_threshold_multiplier", 2.2)))
+                    if rms > trigger:
                         speaking, silence, voiced = True, 0.0, 0.03
                         current = list(pre_roll)
+                        self._meta = {"output_active": output_active,
+                                      "output_peak_max": self.meter.peak() if self.guard else 0.0,
+                                      "mic_peak_rms": rms}
                 else:
                     current.append(chunk)
+                    meta = getattr(self, "_meta", {"output_active": False, "output_peak_max": 0.0, "mic_peak_rms": 0.0})
+                    meta["output_active"] = meta["output_active"] or output_active
+                    if self.guard:
+                        meta["output_peak_max"] = max(meta["output_peak_max"], self.meter.peak())
+                    meta["mic_peak_rms"] = max(meta["mic_peak_rms"], rms)
+                    self._meta = meta
                     if rms < max(0.005, self.noise_floor * 1.6):
                         silence += 0.03
                     else:
@@ -358,7 +572,14 @@ class Listener:
                         audio = np.concatenate(current)
                         speaking, current = False, []
                         if dur >= 0.4 and voiced >= 0.18:
+                            self.last_meta = dict(getattr(self, "_meta",
+                                {"output_active": False, "output_peak_max": 0.0, "mic_peak_rms": 0.0}))
                             yield audio
+        finally:
+            try:
+                stream.stop(); stream.close()
+            except Exception:
+                pass
         time.sleep(1.0)
         yield from self.utterances(timeout=timeout)
 
@@ -1155,7 +1376,8 @@ class Coco:
     def __init__(self, cfg):
         self.cfg = cfg
         self.speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
-        self.listener = Listener(cfg.get("mic_device"))
+        self.speaker.suppress_tail = float(cfg.get("tts_mic_suppress_tail_seconds", 0.4))
+        self.listener = self._make_listener()
         self.stt = Transcriber(cfg.get("whisper_model", "small.en"), int(cfg.get("whisper_beam_size", 3)), int(cfg.get("whisper_cpu_threads", 10)))
         self.store = load_voiceprint()
         self.paused = False
@@ -1190,6 +1412,12 @@ class Coco:
             "We're online, partner. Full power.",
             "Back online, partner.",
         ])
+
+    def _make_listener(self):
+        listener = Listener(self.cfg.get("mic_device"), cfg=self.cfg)
+        listener.suppress_check = lambda: self.speaker.is_speaking
+        listener.on_tick = self._tick
+        return listener
 
     def _tick(self):
         """Heartbeat + pause auto-resume, driven by the mic VAD loop.
@@ -1257,7 +1485,7 @@ class Coco:
                 self.stt = Transcriber(self.cfg.get("whisper_model", "small.en"), int(self.cfg.get("whisper_beam_size", 3)), int(self.cfg.get("whisper_cpu_threads", 10)))
                 log.info("Self-heal: STT model reloaded.")
             elif where == "mic":
-                self.listener = Listener(self.cfg.get("mic_device"))
+                self.listener = self._make_listener()
                 log.info("Self-heal: mic listener rebuilt.")
             elif where == "tts":
                 self.speaker.gen_lock = threading.Lock()
@@ -1269,11 +1497,17 @@ class Coco:
             self.error_count = 0
             self.speaker.say("Hit a snag I can't fix myself. Logged it for Arthur.")
 
-    def verify_session(self, audio):
-        """Verify voice once; then trust the session for verify_session_seconds."""
-        if self.store and time.time() < self.verified_until:
+    def verify_session(self, audio, force=False, threshold=None):
+        """Verify voice once; then trust the session for verify_session_seconds.
+
+        force=True (system audio was playing) bypasses the session cache
+        and demands a fresh voiceprint match, optionally stricter.
+        """
+        if self.store and not force and time.time() < self.verified_until:
             return True, -1.0  # cached session, skip verification entirely
         ok, score = verify(audio, self.store)
+        if threshold is not None:
+            ok = score >= threshold
         if ok:
             ttl = int(self.cfg.get("verify_session_seconds", 3600))
             self.verified_until = time.time() + ttl
@@ -1562,7 +1796,20 @@ class Coco:
         if cmd is None:
             log.debug("Ignored non-wake utterance (%d chars)", len(text))
             return False
-        ok, score = self.verify_session(audio)
+        meta = getattr(self.listener, "last_meta", {}) or {}
+        playback = bool(meta.get("output_active"))
+        if playback:
+            ok, score = self.verify_session(
+                audio, force=True,
+                threshold=float(self.cfg.get("playback_voice_threshold", 0.62)))
+            if not ok:
+                log.info("System-audio guard: wake over playback rejected "
+                         "(voice %.3f, output peak %.3f); ignored. Heard: %r",
+                         score, meta.get("output_peak_max", 0.0), text)
+                return False
+            log.info("System-audio guard: wake over playback accepted (voice %.3f).", score)
+        else:
+            ok, score = self.verify_session(audio)
         if not self.store:
             log.info("Wake heard but ENROLLMENT PENDING; no command executed. Heard: %r", text)
             if time.time() - self.last_pending_notice > 600:
@@ -1645,9 +1892,15 @@ class Coco:
                         action = parse_command(text.strip().lower())
                         if action["action"] not in ("handoff", "none"):
                             _, vscore = verify(audio, self.store)
-                            floor = float(self.cfg.get(
-                                "wake_window_chat_voice_floor", 0.42)) if action["action"] in ("chat", "greet") else float(
-                                self.cfg.get("wake_window_command_voice_floor", 0.32))
+                            playback = bool((getattr(self.listener, "last_meta", {}) or {}).get("output_active"))
+                            if playback:
+                                floor = float(self.cfg.get(
+                                    "wake_window_playback_chat_floor", 0.62)) if action["action"] in ("chat", "greet") else float(
+                                    self.cfg.get("wake_window_playback_command_floor", 0.58))
+                            else:
+                                floor = float(self.cfg.get(
+                                    "wake_window_chat_voice_floor", 0.42)) if action["action"] in ("chat", "greet") else float(
+                                    self.cfg.get("wake_window_command_voice_floor", 0.32))
                             if vscore < floor:
                                 log.info("Wake-window background speech rejected "
                                          "(voice %.3f < %.2f): %r", vscore, floor, text)
@@ -1678,7 +1931,8 @@ def save_wav(path, audio):
 def enroll(auto=False):
     cfg = load_config()
     speaker = Speaker(cfg.get("tts_rate", 178), cfg.get("tts_voice", "en-US-ChristopherNeural"), cfg.get("tts_pitch", "-10Hz"), cfg.get("tts_rate_percent", "-8%"))
-    listener = Listener(cfg.get("mic_device"))
+    listener = Listener(cfg.get("mic_device"), cfg=cfg)
+    listener.suppress_check = lambda: speaker.is_speaking
     out_dir = DATA / "enrollment"
     out_dir.mkdir(parents=True, exist_ok=True)
     print("=== Coco voice enrollment for Mohammed ===")
@@ -1765,7 +2019,14 @@ def self_test(full=False):
     b = (0.5 * np.sin(2 * np.pi * 120 * t) + 0.3 * np.sin(2 * np.pi * 360 * t)).astype(np.float32)
     print(f"Embedding same-signal cosine: {vp.cosine(vp.embedding(a), vp.embedding(a)):.3f}")
     print(f"Embedding diff-signal cosine: {vp.cosine(vp.embedding(a), vp.embedding(b)):.3f}")
+    print("Blocked-input check:", is_blocked_input_name("Stereo Mix (Realtek HD Audio Stereo input)"),
+          is_blocked_input_name("Microphone Array (AMD Audio Device)"),
+          "(expected True False)")
     import sounddevice as sd
+    _cfg = load_config()
+    _idx, _name = resolve_mic_device(sd, _cfg.get("mic_device"), _cfg.get("mic_device_name", "Microphone Array"))
+    print(f"Pinned mic: {_name!r} (index {_idx})")
+    print("Output meter peak:", OutputMeter().peak())
     print("Default input device:", sd.query_devices(kind="input")["name"])
     store = load_voiceprint()
     print("Voiceprint enrolled:", bool(store))
